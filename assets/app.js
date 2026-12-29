@@ -52,24 +52,50 @@
   // ---------------------------------------------------------
   function paintStatic() {
     const b = CFG.brand;
+    const F = CFG.features || {};
+    const hasWA = !!(CFG.whatsappNumber || "").replace(/\D/g, "");
     document.title = b + " — Live crypto scanner";
     $("#brand-name").textContent = b;
     $("#footer-brand").textContent = b;
     $("#hero-desc").textContent = CFG.description;
-    $("#footer-about").textContent = CFG.aboutUs;
-    $("#footer-contact").textContent = "Contact: " + CFG.contactName;
     $("#footer-disclaimer").textContent = CFG.disclaimer;
     $("#footer-copy").textContent = b;
     $("#year").textContent = new Date().getFullYear();
 
+    // Blank owner fields stay hidden (nothing invented on screen).
+    setText("#footer-about", CFG.aboutUs);
+    setText("#footer-contact", CFG.contactName ? "Contact: " + CFG.contactName : "");
+
+    // WhatsApp buttons only appear once a real number is set.
     const waMsg = "Assalam o Alaikum! I want to know more about " + b + ".";
     const wa = waLink(waMsg);
-    $("#hero-wa").href = wa;
-    $("#footer-wa").href = wa;
-    $("#nav-wa").href = wa;
-    $("#pay-methods").textContent = p.payments.join(" · ");
+    ["#hero-wa", "#footer-wa", "#nav-wa"].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.href = wa;
+      el.hidden = !hasWA;
+    });
 
-    // pricing cards
+    // Parked sections: hidden unless the owner switches them on.
+    setHidden("[data-park='pricing']", !F.pricing);
+    setHidden("[data-park='login']", !F.login);
+    setHidden("[data-park='whatsapp']", !hasWA);
+
+    if (F.pricing) renderPricing(b, hasWA);
+  }
+
+  function setText(sel, val) {
+    const el = $(sel);
+    if (!el) return;
+    el.textContent = val || "";
+    el.hidden = !val;
+  }
+  function setHidden(sel, hide) {
+    document.querySelectorAll(sel).forEach((el) => { el.hidden = hide; });
+  }
+
+  // Pricing is parked: only runs when features.pricing is true.
+  function renderPricing(b) {
     const p = CFG.pricing;
     const order = [p.monthly, p.threeMonth, p.sixMonth];
     const wrap = $("#pricing-cards");
@@ -89,14 +115,10 @@
         '<a class="btn btn--primary" href="' + waLink(msg) + '">Get on WhatsApp</a>';
       wrap.appendChild(card);
     });
-
-    // includes + payments
-    const inc = $("#pricing-includes");
-    inc.innerHTML =
+    $("#pricing-includes").innerHTML =
       "<div>Every plan includes</div><ul>" +
-      p.includes.map((i) => "<li>" + i + "</li>").join("") +
-      "</ul><div class='muted' style='margin-top:14px'>Pay with " +
-      p.payments.join(" · ") + "</div>";
+      p.includes.map((i) => "<li>" + i + "</li>").join("") + "</ul>";
+    setText("#pay-methods", (p.payments || []).join(" · "));
   }
 
   // ---------------------------------------------------------
