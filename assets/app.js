@@ -374,9 +374,42 @@
   // ---------------------------------------------------------
   // Boot
   // ---------------------------------------------------------
+  // Log a WhatsApp click as a lead in Supabase (insert-only via RLS).
+  // Fails silently: the WhatsApp link always still opens.
+  function logLead(plan) {
+    const sb = CFG.supabase || {};
+    if (!sb.url || !sb.publishableKey) return;
+    try {
+      fetch(sb.url + "/rest/v1/" + (sb.leadsTable || "leads"), {
+        method: "POST",
+        keepalive: true,
+        headers: {
+          "Content-Type": "application/json",
+          "apikey": sb.publishableKey,
+          "Authorization": "Bearer " + sb.publishableKey,
+          "Prefer": "return=minimal",
+        },
+        body: JSON.stringify({
+          plan: (plan || "").slice(0, 120),
+          source: location.hash || "top",
+          page: location.pathname,
+          user_agent: navigator.userAgent.slice(0, 300),
+        }),
+      }).catch(() => {});
+    } catch (e) { /* ignore */ }
+  }
+
+  function wireLeadTracking() {
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest && e.target.closest('a[href*="wa.me"]');
+      if (a) logLead(a.textContent.trim());
+    });
+  }
+
   async function boot() {
     paintStatic();
     wireControls();
+    wireLeadTracking();
 
     try {
       await loadUniverse();
