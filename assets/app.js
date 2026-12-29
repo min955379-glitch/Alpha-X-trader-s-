@@ -66,6 +66,8 @@
     const wa = waLink(waMsg);
     $("#hero-wa").href = wa;
     $("#footer-wa").href = wa;
+    $("#nav-wa").href = wa;
+    $("#pay-methods").textContent = p.payments.join(" · ");
 
     // pricing cards
     const p = CFG.pricing;

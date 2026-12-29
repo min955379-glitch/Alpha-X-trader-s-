@@ -23,7 +23,7 @@
         <a href="#features">Features</a>
         <a href="#pricing">Pricing</a>
         <a href="#contact">Contact</a>
-        <a class="btn btn--ghost" href="login.html">Member login</a>
+        <a class="btn btn--primary btn--sm" id="nav-wa" href="#">WhatsApp</a>
       </nav>
     </div>
   </header>
@@ -36,9 +36,9 @@
         <p id="hero-desc" class="lead"></p>
         <ul class="hero__points">
           <li><span class="tick">✓</span> Works on phone and laptop — any modern browser.</li>
-          <li><span class="tick">✓</span> Fast and live — prices update every second.</li>
-          <li><span class="tick">✓</span> One key, one user — your own phone and laptop.</li>
-          <li><span class="tick">✓</span> Help on WhatsApp, any time.</li>
+          <li><span class="tick">✓</span> Fast and live — live prices every second, every coin checked continuously.</li>
+          <li><span class="tick">✓</span> One key, one user — works on your own phone and laptop only.</li>
+          <li><span class="tick">✓</span> Help on WhatsApp — message us any time.</li>
         </ul>
         <div class="hero__cta">
           <a class="btn btn--primary" id="hero-cta" href="#pricing">Get Alpha-X Trader</a>
@@ -72,7 +72,7 @@
     <div class="container">
       <div class="section-head">
         <h2>Live scanner</h2>
-        <p>Every Binance USDT pair, ranked by your chosen strategy. Heatmap shows the RSI of the whole market at a glance.</p>
+        <p>Every Binance USDT pair, ranked by your chosen strategy. The heatmap shows the RSI of the whole market at a glance.</p>
       </div>
 
       <div class="controls">
@@ -167,7 +167,7 @@
     </div>
   </section>
 
-  <!-- ================= PRICING ================= -->
+  <!-- ================= PRICING / GET ACCESS ================= -->
   <section class="pricing" id="pricing">
     <div class="container">
       <div class="section-head">
@@ -176,6 +176,7 @@
       </div>
       <div id="pricing-cards" class="price-cards"><!-- filled by JS --></div>
       <div id="pricing-includes" class="includes"><!-- filled by JS --></div>
+      <p class="pay-note muted">Pay with <span id="pay-methods"></span>.</p>
     </div>
   </section>
 
@@ -200,7 +201,6 @@
           <p><a href="#scanner">Scanner</a></p>
           <p><a href="#features">Features</a></p>
           <p><a href="#pricing">Pricing</a></p>
-          <p><a href="login.html">Member login</a></p>
         </div>
       </div>
     </div>

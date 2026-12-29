@@ -36,6 +36,10 @@ This project follows a strict split so that no heavy file ever enters GitHub
   Breakout, with search and sorting.
 - **Marketing + pricing** — hero, features, and WhatsApp-driven pricing plans.
 
+> Note: the member **login / sign-in page is intentionally omitted for now** and
+> will be added later. All access copy ("we send your username, password and
+> license key") is already wired into the pricing section.
+
 ## Tech
 
 - Pure static site: HTML + CSS + vanilla JS. **No build step, no backend.**
@@ -46,10 +50,9 @@ This project follows a strict split so that no heavy file ever enters GitHub
 
 ```
 index.html          # landing + live scanner
-login.html          # member-login stub (placeholder auth — wire your own backend)
 assets/
   config.js         # ← EDIT THIS: brand, WhatsApp, pricing, about, contact
-  styles.css        # theme
+  styles.css        # theme (colours live in :root for easy swapping)
   app.js            # Binance integration, RSI, heatmap, scanner
 vercel.json         # static deploy config
 ```
@@ -80,9 +83,8 @@ Everything you said you'd add later lives in **`assets/config.js`**:
 - `pricing` — plan names, prices, what's included, payment methods.
 - `brand`, `tagline`, `description` — site wording.
 
-The login page is a **client-side placeholder** — set `demoAccess` for local
-testing only, and replace it with real license-key validation on your own
-backend before going live. Never ship real auth or secrets in the browser.
+The colours are all defined as CSS variables at the top of `assets/styles.css`
+(`:root`). To match a specific reference design exactly, set those hex values.
 
 ## Notes / limitations
 
