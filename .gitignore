@@ -1,0 +1,74 @@
+# ============================================================
+# Alpha-X-trader-s — storage policy
+# Rule: GitHub holds CODE only. ALL heavy files live in Google Drive.
+# This .gitignore enforces that by excluding heavy file types and
+# large data/output directories from version control.
+# ============================================================
+
+# --- Heavy data files (store in Google Drive, NOT here) ---
+*.csv
+*.tsv
+*.parquet
+*.feather
+*.h5
+*.hdf5
+*.pkl
+*.pickle
+*.npy
+*.npz
+
+# --- Model weights / checkpoints (store in Google Drive) ---
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.bin
+*.safetensors
+*.gguf
+*.pb
+*.tflite
+*.weights
+
+# --- Large databases / caches ---
+*.sqlite
+*.sqlite3
+*.db
+*.duckdb
+
+# --- Large media / binary artifacts ---
+*.zip
+*.tar
+*.tar.gz
+*.7z
+*.rar
+*.iso
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.wav
+*.flac
+*.mp3
+*.pdf
+
+# --- Backtest / training outputs (large) ---
+results/
+output/
+data/
+datasets/
+models/
+checkpoints/
+logs/
+*.log
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+env/
+node_modules/
+dist/
+build/
+*.egg-info/
+.DS_Store
+.idea/
+.vscode/
