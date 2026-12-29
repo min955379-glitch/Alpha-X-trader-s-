@@ -64,6 +64,14 @@ const SITE_CONFIG = {
     payments: ["Easypaisa", "JazzCash", "Bank transfer"],
   },
 
+  // --- Supabase (leads table). Publishable key only — safe in the browser.
+  // NEVER put the service_role / secret key in this file.
+  supabase: {
+    url: "https://fgiuudeqmmucotqyotob.supabase.co",
+    publishableKey: "sb_publishable_N-_IL0TiBp8PQL3OcICriQ_CnpBmmi_",
+    leadsTable: "leads",
+  },
+
   // --- Data source (Binance public API — no key required) ------------
   binance: {
     apiBase: "https://api.binance.com",
