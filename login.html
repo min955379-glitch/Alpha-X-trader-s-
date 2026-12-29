@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Member login — Alpha-X Trader</title>
+  <link rel="stylesheet" href="assets/styles.css" />
+  <style>
+    .login-wrap { min-height: 80vh; display: grid; place-items: center; padding: 40px 0; }
+    .login-card { width: min(400px, 92vw); background: var(--panel); border: 1px solid var(--line);
+      border-radius: var(--radius); padding: 30px; box-shadow: var(--shadow); }
+    .login-card h1 { font-size: 22px; margin: 0 0 6px; }
+    .login-card p.sub { color: var(--muted); margin: 0 0 22px; font-size: 14px; }
+    .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+    .field label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+    .field input { background: var(--bg-2); border: 1px solid var(--line); color: var(--text);
+      padding: 11px 13px; border-radius: 10px; font-size: 14px; outline: none; }
+    .field input:focus { border-color: var(--accent); }
+    .login-card .btn { width: 100%; margin-top: 6px; }
+    .login-msg { font-size: 13px; margin-top: 14px; min-height: 18px; }
+    .login-msg.ok { color: var(--green); }
+    .login-msg.err { color: var(--red); }
+    .back { text-align: center; margin-top: 18px; font-size: 13px; }
+    .back a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav__inner">
+      <a class="brand" href="index.html">
+        <span class="brand__mark">αX</span>
+        <span class="brand__name" id="brand-name">Alpha-X Trader</span>
+      </a>
+      <nav class="nav__links"><a href="index.html">← Back to scanner</a></nav>
+    </div>
+  </header>
+
+  <div class="login-wrap">
+    <div class="login-card">
+      <h1>Member login</h1>
+      <p class="sub">Use the username, password and license key we sent you.</p>
+      <form id="login-form">
+        <div class="field">
+          <label for="username">Username</label>
+          <input id="username" type="text" autocomplete="username" placeholder="your username" />
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" type="password" autocomplete="current-password" placeholder="your password" />
+        </div>
+        <div class="field">
+          <label for="license">License key</label>
+          <input id="license" type="text" placeholder="XX-XXXXXX-XXXXXX-XXXXXX-XXXXXX" />
+        </div>
+        <button class="btn btn--primary" type="submit">Sign in</button>
+        <div class="login-msg" id="login-msg"></div>
+      </form>
+      <p class="back"><a href="index.html">No account yet? See plans →</a></p>
+    </div>
+  </div>
+
+  <script src="assets/config.js"></script>
+  <script>
+    /* -------------------------------------------------------------
+     * PLACEHOLDER AUTH — replace with your real licensing backend.
+     * This is a client-side stub only: it accepts a key you set in
+     * SITE_CONFIG.demoAccess (empty by default = locked) and stores a
+     * session flag in localStorage. Do NOT ship real auth client-side;
+     * validate the license key on your own server instead.
+     * ----------------------------------------------------------- */
+    const CFG = window.SITE_CONFIG;
+    document.getElementById("brand-name").textContent = CFG.brand;
+
+    // Set a demo key here during development, e.g. demoAccess: "DEMO-KEY".
+    // Leave as "" to keep login locked until you wire a real backend.
+    const demoAccess = ""; // <-- FILL IN ONLY FOR LOCAL TESTING
+
+    const form = document.getElementById("login-form");
+    const msg = document.getElementById("login-msg");
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const user = form.username.value.trim();
+      const pass = form.password.value;
+      const lic = form.license.value.trim().toUpperCase();
+
+      if (!demoAccess) {
+        msg.className = "login-msg err";
+        msg.textContent = "Login is not enabled yet. Wire SITE_CONFIG / your backend to activate member access.";
+        return;
+      }
+      if (user && pass && lic === demoAccess.toUpperCase()) {
+        localStorage.setItem("ax_session", "1");
+        msg.className = "login-msg ok";
+        msg.textContent = "Signed in. Redirecting…";
+        setTimeout(() => (location.href = "index.html"), 700);
+      } else {
+        msg.className = "login-msg err";
+        msg.textContent = "Invalid username, password or license key.";
+      }
+    });
+  </script>
+</body>
+</html>

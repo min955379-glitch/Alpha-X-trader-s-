@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Alpha-X Trader — a live Binance USDT-pair scanner with an RSI heatmap of the whole market." />
+  <title>Alpha-X Trader — Live crypto scanner</title>
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <!-- Top status banner (region / connection issues show here) -->
+  <div id="status-banner" class="status-banner hidden"></div>
+
+  <!-- ================= NAV ================= -->
+  <header class="nav">
+    <div class="container nav__inner">
+      <a class="brand" href="#top">
+        <span class="brand__mark">αX</span>
+        <span class="brand__name" id="brand-name">Alpha-X Trader</span>
+      </a>
+      <nav class="nav__links">
+        <a href="#scanner">Scanner</a>
+        <a href="#features">Features</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#contact">Contact</a>
+        <a class="btn btn--ghost" href="login.html">Member login</a>
+      </nav>
+    </div>
+  </header>
+
+  <!-- ================= HERO ================= -->
+  <section class="hero" id="top">
+    <div class="container hero__inner">
+      <div class="hero__copy">
+        <h1 id="hero-title">Find better coins.<br />Save time. Trade smarter.</h1>
+        <p id="hero-desc" class="lead"></p>
+        <ul class="hero__points">
+          <li><span class="tick">✓</span> Works on phone and laptop — any modern browser.</li>
+          <li><span class="tick">✓</span> Fast and live — prices update every second.</li>
+          <li><span class="tick">✓</span> One key, one user — your own phone and laptop.</li>
+          <li><span class="tick">✓</span> Help on WhatsApp, any time.</li>
+        </ul>
+        <div class="hero__cta">
+          <a class="btn btn--primary" id="hero-cta" href="#pricing">Get Alpha-X Trader</a>
+          <a class="btn btn--ghost" id="hero-wa" href="#">Chat on WhatsApp</a>
+        </div>
+      </div>
+      <div class="hero__panel">
+        <div class="live-card">
+          <div class="live-card__head">
+            <span class="dot"></span> LIVE MARKET
+          </div>
+          <div class="live-card__row">
+            <span>Pairs scanned</span><strong id="stat-pairs">—</strong>
+          </div>
+          <div class="live-card__row">
+            <span>With RSI</span><strong id="stat-rsi">—</strong>
+          </div>
+          <div class="live-card__row">
+            <span>Last RSI refresh</span><strong id="stat-refresh">—</strong>
+          </div>
+          <div class="live-card__row">
+            <span>Connection</span><strong id="stat-conn" class="badge badge--off">offline</strong>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= SCANNER ================= -->
+  <section class="scanner" id="scanner">
+    <div class="container">
+      <div class="section-head">
+        <h2>Live scanner</h2>
+        <p>Every Binance USDT pair, ranked by your chosen strategy. Heatmap shows the RSI of the whole market at a glance.</p>
+      </div>
+
+      <div class="controls">
+        <div class="control">
+          <label for="strategy">Strategy</label>
+          <select id="strategy">
+            <option value="all">All pairs</option>
+            <option value="oversold">Oversold (RSI &lt; 30)</option>
+            <option value="overbought">Overbought (RSI &gt; 70)</option>
+            <option value="bullish">Bullish momentum</option>
+            <option value="bearish">Bearish pressure</option>
+            <option value="breakout">Breaking out (vol spike)</option>
+          </select>
+        </div>
+        <div class="control control--grow">
+          <label for="search">Search</label>
+          <input id="search" type="text" placeholder="e.g. BTC, ETH, SOL…" autocomplete="off" />
+        </div>
+        <div class="control">
+          <label for="sort">Sort by</label>
+          <select id="sort">
+            <option value="vol">24h volume</option>
+            <option value="change">24h change %</option>
+            <option value="rsi">RSI</option>
+            <option value="price">Price</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="heatmap-wrap">
+        <div class="heatmap-head">
+          <h3>RSI heatmap</h3>
+          <div class="legend">
+            <span class="legend__item"><i class="sw sw--low"></i> Oversold</span>
+            <span class="legend__item"><i class="sw sw--mid"></i> Neutral</span>
+            <span class="legend__item"><i class="sw sw--high"></i> Overbought</span>
+          </div>
+        </div>
+        <div id="heatmap" class="heatmap"></div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="scan-table">
+          <thead>
+            <tr>
+              <th>Pair</th>
+              <th class="num">Price</th>
+              <th class="num">24h %</th>
+              <th class="num">RSI (14)</th>
+              <th class="num">24h Vol (USDT)</th>
+              <th>Signal</th>
+            </tr>
+          </thead>
+          <tbody id="scan-body">
+            <tr><td colspan="6" class="muted">Loading live market data…</td></tr>
+          </tbody>
+        </table>
+        <p id="table-note" class="table-note muted"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= FEATURES ================= -->
+  <section class="features" id="features">
+    <div class="container">
+      <div class="section-head">
+        <h2>Why Alpha-X Trader</h2>
+        <p>Built for speed and clarity, on the devices you already own.</p>
+      </div>
+      <div class="cards">
+        <div class="card">
+          <div class="card__icon">📱</div>
+          <h3>Phone &amp; laptop</h3>
+          <p>Open it in any modern browser. No app to install, no updates to chase.</p>
+        </div>
+        <div class="card">
+          <div class="card__icon">⚡</div>
+          <h3>Fast &amp; live</h3>
+          <p>Live prices every second. Every coin checked continuously against your strategies.</p>
+        </div>
+        <div class="card">
+          <div class="card__icon">🔑</div>
+          <h3>One key, one user</h3>
+          <p>Works on your own phone and laptop only — your access stays yours.</p>
+        </div>
+        <div class="card">
+          <div class="card__icon">💬</div>
+          <h3>Help on WhatsApp</h3>
+          <p>Stuck or have a question? Message us any time and we'll help.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= PRICING ================= -->
+  <section class="pricing" id="pricing">
+    <div class="container">
+      <div class="section-head">
+        <h2>Get Alpha-X Trader</h2>
+        <p>Pick a plan, message us on WhatsApp, pay, and we send your username, password and license key.</p>
+      </div>
+      <div id="pricing-cards" class="price-cards"><!-- filled by JS --></div>
+      <div id="pricing-includes" class="includes"><!-- filled by JS --></div>
+    </div>
+  </section>
+
+  <!-- ================= CONTACT / FOOTER ================= -->
+  <footer class="footer" id="contact">
+    <div class="container footer__inner">
+      <div>
+        <div class="brand brand--footer">
+          <span class="brand__mark">αX</span>
+          <span class="brand__name" id="footer-brand">Alpha-X Trader</span>
+        </div>
+        <p id="footer-about" class="footer__about"></p>
+      </div>
+      <div class="footer__cols">
+        <div>
+          <h4>Contact</h4>
+          <p id="footer-contact"></p>
+          <p><a id="footer-wa" class="btn btn--primary btn--sm" href="#">WhatsApp us</a></p>
+        </div>
+        <div>
+          <h4>Links</h4>
+          <p><a href="#scanner">Scanner</a></p>
+          <p><a href="#features">Features</a></p>
+          <p><a href="#pricing">Pricing</a></p>
+          <p><a href="login.html">Member login</a></p>
+        </div>
+      </div>
+    </div>
+    <div class="container footer__bottom">
+      <p id="footer-disclaimer" class="muted"></p>
+      <p class="muted">© <span id="year"></span> <span id="footer-copy"></span>. All rights reserved.</p>
+    </div>
+  </footer>
+
+  <script src="assets/config.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
