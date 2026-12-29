@@ -1,13 +1,11 @@
 /* =====================================================================
  * Alpha-X Trader — Site configuration
  * ---------------------------------------------------------------------
- * EDIT THIS FILE to add your own branding, contact info and pricing.
- * Everything the user asked to "fill in later" lives here as a
- * placeholder so the rest of the code stays clean and generic.
+ * Owner details are intentionally EMPTY until the owner provides them.
+ * Nothing empty is shown on the site (blank fields are hidden).
  *
- * Replace the {{...}} placeholders and the example WhatsApp number
- * with your real details. Do NOT commit secrets here — these are all
- * public-facing values (prices, phone number, copy).
+ * FEATURES: items marked `false` are kept in the code but hidden from
+ * visitors. Switch them to `true` only when the owner says so.
  * ===================================================================== */
 
 const SITE_CONFIG = {
@@ -19,19 +17,21 @@ const SITE_CONFIG = {
     "shows which coins match each strategy, with an RSI heatmap of the " +
     "whole market.",
 
-  // --- Contact (FILL IN LATER) ---------------------------------------
-  // WhatsApp number in international format, digits only, no "+" or spaces.
-  // Example: "923001234567"
-  whatsappNumber: "92XXXXXXXXXXX",
+  // --- Owner / contact (owner will provide these) ---------------------
+  ownerName: "",          // owner's name — leave "" until provided
+  whatsappNumber: "",     // international digits only, e.g. "923001234567"
+  whatsappName: "",       // name shown on WhatsApp — leave "" until provided
+  contactName: "",        // footer contact name — leave "" until provided
+  aboutUs: "",            // about text — leave "" until provided
 
-  // Used in the footer / about section (FILL IN LATER)
-  contactName: "{{CONTACT_NAME}}",
-  aboutUs:
-    "{{ABOUT_US}} — tell visitors who you are, your track record, and why " +
-    "they should trust your signals. Keep it short and honest.",
+  // --- Visibility switches (parked features stay in the code) ---------
+  features: {
+    whatsappButtons: false,  // becomes true automatically once whatsappNumber is set
+    pricing: false,          // pricing section (parked)
+    login: false,            // sign-in / license / admin (parked, not built yet)
+  },
 
-  // --- Pricing (edit freely) -----------------------------------------
-  // Prices are shown as-is; change currency / amounts to match your plan.
+  // --- Pricing (PARKED — not shown until features.pricing is true) ----
   pricing: {
     monthly: {
       title: "Monthly",
@@ -58,10 +58,8 @@ const SITE_CONFIG = {
       "Full access to every scanner",
       "RSI heatmap with all zones",
       "Live Binance market data",
-      "Regular updates",
-      "One personal license key",
     ],
-    payments: ["Easypaisa", "JazzCash", "Bank transfer"],
+    payments: [],          // owner to provide payment methods
   },
 
   // --- Supabase (leads table). Publishable key only — safe in the browser.

@@ -76,15 +76,25 @@ it as a static site automatically — no build command, `outputDirectory` is `.`
 
 ## Fill in your details
 
-Everything you said you'd add later lives in **`assets/config.js`**:
+Owner details live in **`assets/config.js`** and are intentionally empty until
+the owner provides them. Blank fields are hidden on the site:
 
-- `whatsappNumber` — your WhatsApp number, intl digits only (e.g. `923001234567`).
-- `contactName`, `aboutUs` — footer / about copy.
-- `pricing` — plan names, prices, what's included, payment methods.
-- `brand`, `tagline`, `description` — site wording.
+- `ownerName`, `whatsappNumber`, `whatsappName`, `contactName`, `aboutUs`.
+  WhatsApp buttons appear automatically once `whatsappNumber` is set.
 
-The colours are all defined as CSS variables at the top of `assets/styles.css`
-(`:root`). To match a specific reference design exactly, set those hex values.
+## Feature switches (parked features)
+
+`features` in `assets/config.js` controls parked sections. Everything is kept
+in the code; nothing is deleted:
+
+- `pricing` — pricing / get-access section (off).
+- `login` — sign-in, license key and "one key, one user" copy (off; not built yet).
+- `whatsappButtons` is not a switch: buttons follow `whatsappNumber`.
+
+Parked items are not visible to visitors until the owner turns them on.
+Sign-in, licence keys, purchase flow and an admin portal are planned next.
+
+The colours are defined as CSS variables at the top of `assets/styles.css`.
 
 ## Notes / limitations
 

@@ -21,9 +21,9 @@
       <nav class="nav__links">
         <a href="#scanner">Scanner</a>
         <a href="#features">Features</a>
-        <a href="#pricing">Pricing</a>
+        <a href="#pricing" data-park="pricing" hidden>Pricing</a>
         <a href="#contact">Contact</a>
-        <a class="btn btn--primary btn--sm" id="nav-wa" href="#">WhatsApp</a>
+        <a class="btn btn--primary btn--sm" id="nav-wa" href="#" hidden>WhatsApp</a>
       </nav>
     </div>
   </header>
@@ -36,13 +36,13 @@
         <p id="hero-desc" class="lead"></p>
         <ul class="hero__points">
           <li><span class="tick">✓</span> Works on phone and laptop — any modern browser.</li>
-          <li><span class="tick">✓</span> Fast and live — live prices every second, every coin checked continuously.</li>
-          <li><span class="tick">✓</span> One key, one user — works on your own phone and laptop only.</li>
-          <li><span class="tick">✓</span> Help on WhatsApp — message us any time.</li>
+          <li><span class="tick">✓</span> Live prices and every USDT pair checked continuously.</li>
+          <li data-park="login" hidden><span class="tick">✓</span> One key, one user — works on your own phone and laptop only.</li>
+          <li data-park="whatsapp" hidden><span class="tick">✓</span> Help on WhatsApp — message us any time.</li>
         </ul>
         <div class="hero__cta">
-          <a class="btn btn--primary" id="hero-cta" href="#pricing">Get Alpha-X Trader</a>
-          <a class="btn btn--ghost" id="hero-wa" href="#">Chat on WhatsApp</a>
+          <a class="btn btn--primary" id="hero-cta" href="#scanner">Open the live scanner</a>
+          <a class="btn btn--ghost" id="hero-wa" href="#" hidden>Chat on WhatsApp</a>
         </div>
       </div>
       <div class="hero__panel">
@@ -153,12 +153,12 @@
           <h3>Fast &amp; live</h3>
           <p>Live prices every second. Every coin checked continuously against your strategies.</p>
         </div>
-        <div class="card">
+        <div class="card" data-park="login" hidden>
           <div class="card__icon">🔑</div>
           <h3>One key, one user</h3>
           <p>Works on your own phone and laptop only — your access stays yours.</p>
         </div>
-        <div class="card">
+        <div class="card" data-park="whatsapp" hidden>
           <div class="card__icon">💬</div>
           <h3>Help on WhatsApp</h3>
           <p>Stuck or have a question? Message us any time and we'll help.</p>
@@ -167,16 +167,16 @@
     </div>
   </section>
 
-  <!-- ================= PRICING / GET ACCESS ================= -->
-  <section class="pricing" id="pricing">
+  <!-- ================= PRICING / GET ACCESS (PARKED) ================= -->
+  <section class="pricing" id="pricing" data-park="pricing" hidden>
     <div class="container">
       <div class="section-head">
         <h2>Get Alpha-X Trader</h2>
         <p>Pick a plan, message us on WhatsApp, pay, and we send your username, password and license key.</p>
       </div>
-      <div id="pricing-cards" class="price-cards"><!-- filled by JS --></div>
-      <div id="pricing-includes" class="includes"><!-- filled by JS --></div>
-      <p class="pay-note muted">Pay with <span id="pay-methods"></span>.</p>
+      <div id="pricing-cards" class="price-cards"><!-- filled by JS when enabled --></div>
+      <div id="pricing-includes" class="includes"><!-- filled by JS when enabled --></div>
+      <p class="pay-note muted" id="pay-note">Pay with <span id="pay-methods"></span>.</p>
     </div>
   </section>
 
@@ -188,19 +188,18 @@
           <span class="brand__mark">αX</span>
           <span class="brand__name" id="footer-brand">Alpha-X Trader</span>
         </div>
-        <p id="footer-about" class="footer__about"></p>
+        <p id="footer-about" class="footer__about" hidden></p>
       </div>
       <div class="footer__cols">
         <div>
           <h4>Contact</h4>
-          <p id="footer-contact"></p>
-          <p><a id="footer-wa" class="btn btn--primary btn--sm" href="#">WhatsApp us</a></p>
+          <p id="footer-contact" hidden></p>
+          <p><a id="footer-wa" class="btn btn--primary btn--sm" href="#" hidden>WhatsApp us</a></p>
         </div>
         <div>
           <h4>Links</h4>
           <p><a href="#scanner">Scanner</a></p>
           <p><a href="#features">Features</a></p>
-          <p><a href="#pricing">Pricing</a></p>
         </div>
       </div>
     </div>
