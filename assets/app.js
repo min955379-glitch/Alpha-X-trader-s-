@@ -318,6 +318,14 @@ function riskCalc(capital, riskPct, entry, invalidation) {
   var position = riskAmt / (Math.abs(entry - invalidation) / entry);
   return { riskAmt: riskAmt, distPct: distPct, position: position, qty: position / entry };
 }
+/* Halal-screened coin list (research 30 Dec 2026, see halal/HALAL_RESEARCH.md).
+   167 Binance USDT coins: 82 confirmed by 2+ sources, 85 single-source/disputed.
+   Screening research, not a fatwa. Excludes gambling, lending/interest, derivatives,
+   meme, stablecoins, fan tokens, gaming/P2E, leveraged and wrapped tokens. */
+var HALAL_LIST = ["1INCH","2Z","A","ACH","ADA","ALGO","ALLO","AMP","ANKR","API3","APT","AR","ARB","ARK","ARKM","ASTR","ATOM","AUCTION","AUDIO","AVA","AVAX","AXL","BAND","BAT","BCH","BICO","BNB","BREV","BTC","CELO","CELR","CFX","CGPT","CHR","CKB","CTK","CTSI","CVC","DASH","DCR","DGB","DOT","DUSK","DYM","EDU","EGLD","ENS","ENSO","ERA","ESP","ETC","ETH","FET","FIL","FLOW","FLUX","GAS","GLM","GRAM","GRT","HBAR","HIVE","HOLO","HOT","HYPER","ICP","ID","INIT","IO","IOST","IOTA","IOTX","JASMY","KAIA","KITE","KSM","LINEA","LINK","LPT","LSK","LTC","MASK","MBL","MEGA","METIS","MINA","MIRA","MON","MOVE","NEAR","NEO","NMR","ONE","ONT","OP","OPEN","ORCA","PARTI","PAXG","PHA","POL","POLYX","POWR","PUNDIX","PYTH","QKC","QTUM","RAD","RARE","RAY","RENDER","REQ","RIF","RLC","ROBO","ROSE","RSR","RVN","S","SAGA","SAHARA","SAPIEN","SC","SCR","SEI","SENT","SFP","SHELL","SIGN","SKL","SOL","SOMI","STEEM","STRAX","STRK","STX","SUI","SUSHI","SYN","T","TAO","TFUEL","THETA","TIA","TOWNS","TRB","TRX","TWT","UNI","VANA","VET","VTHO","W","WAL","WCT","WLD","XAUT","XEC","XLM","XNO","XRP","XTZ","ZEC","ZIL","ZKC","ZRO","ZRX"];
+var HALAL_CONFIRMED = { "ADA":1,"ALGO":1,"AMP":1,"API3":1,"APT":1,"AR":1,"ARB":1,"ATOM":1,"AVAX":1,"BAT":1,"BCH":1,"BTC":1,"CELO":1,"CELR":1,"CHR":1,"CKB":1,"CTK":1,"CTSI":1,"DGB":1,"DOT":1,"EDU":1,"EGLD":1,"ETC":1,"ETH":1,"FIL":1,"FLOW":1,"FLUX":1,"GAS":1,"GLM":1,"GRAM":1,"GRT":1,"HBAR":1,"HIVE":1,"HOT":1,"INIT":1,"IOST":1,"JASMY":1,"KITE":1,"KSM":1,"LINEA":1,"LINK":1,"LPT":1,"LSK":1,"LTC":1,"MASK":1,"MINA":1,"NEAR":1,"NEO":1,"ONE":1,"ONT":1,"OP":1,"PARTI":1,"PAXG":1,"PHA":1,"POWR":1,"PYTH":1,"QTUM":1,"RENDER":1,"RVN":1,"S":1,"SC":1,"SOL":1,"STRK":1,"STX":1,"SUI":1,"T":1,"TAO":1,"TFUEL":1,"THETA":1,"TIA":1,"TRX":1,"TWT":1,"UNI":1,"VANA":1,"VET":1,"WAL":1,"XEC":1,"XLM":1,"XNO":1,"XRP":1,"XTZ":1,"ZIL":1 };
+var HALAL_SET = {}; HALAL_LIST.forEach(function (b) { HALAL_SET[b] = 1; });
+function isHalalBase(b) { return !!HALAL_SET[b]; }
 
 /* ---------- live data (browser only) ---------- */
 var state = {
@@ -326,8 +334,8 @@ var state = {
   universe: new Set(), tickers: new Map(), candles: new Map(),
   results: {}, signals: [], seenConfirmed: new Set(), stageSince: new Map(),
   lastCheck: 0, lastData: 0, wsOn: false, booted: false, initialScanDone: false,
-  heatZone: "all", heatShowAll: false, methodTab: "confirmed", methodFilter: "", methodSort: "stage",
-  alertsOn: false, candleQueue: [], candleBusy: 0, deepCount: 0
+  heatZone: "all", heatScope: "all", scanScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage",
+  alertsOn: false, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false
 };
 var STABLE = { USDC: 1, FDUSD: 1, TUSD: 1, DAI: 1, BUSD: 1, USDP: 1, EUR: 1, GBP: 1, AUD: 1, BRL: 1, TRY: 1, JPY: 1, AEUR: 1, EURI: 1, XUSD: 1, USD1: 1, RLUSD: 1, USDE: 1, PYUSD: 1 };
 function isUsdtPair(sym, baseAsset) {
@@ -374,10 +382,24 @@ function loadTickers() {
 var ws = null, wsRetry = 0;
 function connectWs() {
   var wsBase = wsRetry >= 2 ? "wss://data-stream.binance.vision" : ((CFG.binance && CFG.binance.wsBase) || "wss://stream.binance.com:9443");
-  try { ws = new WebSocket(wsBase + "/ws/!miniTicker@arr"); } catch (e) { scheduleWs(); return; }
-  ws.onopen = function () { state.wsOn = true; wsRetry = 0; paintLive(); };
+  try { ws = new WebSocket(wsBase + "/stream?streams=!miniTicker@arr"); } catch (e) { scheduleWs(); return; }
+  ws.onopen = function () {
+    state.wsOn = true; wsRetry = 0; paintLive();
+    /* Live forming candles: 15m + 1h kline streams for deep-scan coins
+       (top volume + all halal, under Binance 1024/connection limit). No key. */
+    var streams = [];
+    deepSymbols().forEach(function (sym) {
+      var low = sym.toLowerCase();
+      streams.push(low + "@kline_15m"); streams.push(low + "@kline_1h");
+    });
+    for (var i = 0; i < streams.length; i += 100) {
+      try { ws.send(JSON.stringify({ method: "SUBSCRIBE", params: streams.slice(i, i + 100), id: i / 100 + 1 })); } catch (e) {}
+    }
+  };
   ws.onmessage = function (ev) {
     var rows; try { rows = JSON.parse(ev.data); } catch (e) { return; }
+    if (rows && rows.data) rows = rows.data;
+    if (rows && rows.e === "kline") { onKlineEvent(rows); return; }
     if (!Array.isArray(rows)) return;
     rows.forEach(function (t) {
       if (!state.universe.has(t.s)) return;
@@ -387,7 +409,9 @@ function connectWs() {
       cur.change = cur.open ? (cur.price / cur.open - 1) * 100 : cur.change;
       state.tickers.set(t.s, cur);
       patchLiveCandle(t.s, cur.price);
+      state.dirty.add(t.s);
     });
+    scheduleScan();
     state.lastData = Date.now(); state.lastWs = Date.now(); state.lastTicker = Date.now();
   };
   ws.onclose = function () { state.wsOn = false; paintLive(); scheduleWs(); };
@@ -408,6 +432,31 @@ function patchLiveCandle(sym, price) {
     var arr = state.candles.get(sym + "|" + tf);
     if (arr && arr.length) { var c = arr[arr.length - 1]; c.c = price; if (price > c.h) c.h = price; if (price < c.l) c.l = price; }
   });
+}
+function onKlineEvent(msg) {
+  var sym = msg.s, k = msg.k; if (!sym || !k || !state.universe.has(sym)) return;
+  var key = sym + "|" + k.i;
+  var arr = state.candles.get(key);
+  var candle = { t: k.t, o: parseFloat(k.o), h: parseFloat(k.h), l: parseFloat(k.l), c: parseFloat(k.c), v: parseFloat(k.v) };
+  if (!arr) { state.candles.set(key, [candle]); }
+  else if (arr.length && arr[arr.length - 1].t === k.t) arr[arr.length - 1] = candle;
+  else if (!arr.length || k.t > arr[arr.length - 1].t) { arr.push(candle); if (arr.length > 240) arr.shift(); }
+  var cur = state.tickers.get(sym) || {};
+  cur.price = candle.c; state.tickers.set(sym, cur);
+  patchLiveCandle(sym, candle.c);
+  state.lastData = Date.now(); state.lastWs = Date.now(); state.lastTicker = Date.now();
+  state.dirty.add(sym);
+  scheduleScan();
+  var r = route(); if (r.name === "coin" && r.arg.toUpperCase() === sym) drawChart(sym);
+}
+function scheduleScan() {
+  if (state.scanTimer || !state.booted) return;
+  /* Coalesce stream bursts to one recheck per animation frame-ish window:
+     signal formation is rechecked within ~200ms, never waiting 5 seconds. */
+  state.scanTimer = setTimeout(function () {
+    state.scanTimer = null;
+    if (state.dirty.size) runScanDirty(); else runScan();
+  }, 200);
 }
 function rankedSymbols() {
   return Array.from(state.tickers.entries())
@@ -432,7 +481,7 @@ function queueCandles(symbols, tfs, limit, front) {
   pumpCandles();
 }
 function pumpCandles() {
-  while (state.candleBusy < 6 && state.candleQueue.length) {
+  while (state.candleBusy < 16 && state.candleQueue.length) {
     var job = state.candleQueue.shift();
     state.candleBusy++;
     fetchJson("/api/v3/klines?symbol=" + job.sym + "&interval=" + job.tf + "&limit=" + job.limit)
@@ -453,11 +502,17 @@ function coinData(sym, rank, universe) {
   ["15m", "30m", "1h", "4h", "1d"].forEach(function (tf) { candles[tf] = state.candles.get(sym + "|" + tf) || []; });
   return { sym: sym, price: t.price || 0, change: t.change || 0, open: t.open || 0, quoteVol: t.quoteVol || 0, candles: candles, rank: rank, universe: universe };
 }
+function deepSymbols() {
+  var ranked = rankedSymbols();
+  var set = new Set(ranked.slice(0, 180));
+  ranked.forEach(function (s) { if (HALAL_SET[base(s)]) set.add(s); });
+  return ranked.filter(function (s) { return set.has(s); });
+}
+function halalCount() { var n = 0; state.universe.forEach(function (s) { if (HALAL_SET[base(s)]) n++; }); return n; }
 function runScan() {
   if (!state.tickers.size) return;
   var ranked = rankedSymbols();
-  var topN = Math.min((CFG.scanner && CFG.scanner.topN) || 150, ranked.length);
-  var deep = ranked.slice(0, Math.max(topN, 150));
+  var deep = deepSymbols(); /* top 180 by volume + every halal-screened coin */
   state.deepCount = deep.filter(function (s) { return state.candles.has(s + "|1h"); }).length;
   var gainRank = {};
   Array.from(state.tickers.entries()).sort(function (a, b) { return (b[1].change || 0) - (a[1].change || 0); })
@@ -491,6 +546,96 @@ function runScan() {
   state.lastCheck = now;
   state.initialScanDone = true;
   paintLive(); render(false);
+}
+function runScanDirty() {
+  if (!state.tickers.size || !state.results.v1) { state.dirty.clear(); runScan(); return; }
+  var dirty = Array.from(state.dirty); state.dirty.clear();
+  var gainRank = {};
+  Array.from(state.tickers.entries()).sort(function (a, b) { return (b[1].change || 0) - (a[1].change || 0); })
+    .forEach(function (e, i) { gainRank[e[0]] = i + 1; });
+  var now = Date.now();
+  METHODS.forEach(function (m) {
+    var rows = (state.results[m.id] || []).filter(function (r) { return dirty.indexOf(r.sym) < 0; });
+    dirty.forEach(function (sym) {
+      if (!state.universe.has(sym)) return;
+      if (m.id !== "gainers" && !state.candles.has(sym + "|1h")) return;
+      var d = coinData(sym, gainRank[sym], state.universe.size);
+      var r = evalMethod(m.id, d);
+      var stage = stageOf(r.checks);
+      var key = m.id + "|" + sym;
+      if (stage === "none") { state.seenConfirmed.delete(key); return; }
+      if (!state.stageSince.has(key) || state.stageSince.get(key).stage !== stage) state.stageSince.set(key, { stage: stage, since: now });
+      rows.push({ sym: sym, side: r.side, stage: stage, checks: r.checks, summary: r.summary,
+        ok: r.checks.filter(function (c) { return c.ok; }).length, total: r.checks.length,
+        price: d.price, change: d.change, quoteVol: d.quoteVol, since: state.stageSince.get(key).since });
+      if (stage === "confirmed" && !state.seenConfirmed.has(key)) {
+        state.seenConfirmed.add(key);
+        state.signals.unshift({ sym: sym, side: r.side, method: m.name, methodId: m.id, time: now, price: d.price });
+        if (state.initialScanDone) notifySignal(sym, r.side, m.name, d.price);
+      }
+      if (stage !== "confirmed") state.seenConfirmed.delete(key);
+    });
+    rows.sort(function (a, b) { return b.ok - a.ok || b.quoteVol - a.quoteVol; });
+    state.results[m.id] = rows;
+  });
+  state.signals = state.signals.slice(0, 40);
+  state.deepCount = deepSymbols().filter(function (s2) { return state.candles.has(s2 + "|1h"); }).length;
+  state.lastCheck = now;
+  paintLive();
+  if (!state.lastDirtyRender || now - state.lastDirtyRender > 2000) { state.lastDirtyRender = now; render(false); }
+}
+var TF_STEP = { "15m": 900000, "30m": 1800000, "1h": 3600000, "4h": 14400000, "1d": 86400000 };
+function applyBootstrap(p) {
+  if (!p || !Array.isArray(p.tickers)) return false;
+  state.universe.clear(); state.tickers.clear();
+  p.tickers.forEach(function (t) {
+    if (!isUsdtPair(t[0], t[0].replace(/USDT$/, ""))) return;
+    state.universe.add(t[0]);
+    state.tickers.set(t[0], { price: t[1], change: t[2], open: t[3], high: t[4], low: t[5], quoteVol: t[6] });
+  });
+  if (p.candles) Object.keys(p.candles).forEach(function (sym) {
+    if (!state.universe.has(sym)) return;
+    Object.keys(p.candles[sym]).forEach(function (tf) {
+      var s = p.candles[sym][tf]; if (!s || !s.c) return;
+      var arr = [];
+      for (var i = 0; i + 4 < s.c.length; i += 5) {
+        arr.push({ t: s.t + (i / 5) * (s.s || TF_STEP[tf] || 3600000), o: s.c[i], h: s.c[i + 1], l: s.c[i + 2], c: s.c[i + 3], v: s.c[i + 4] });
+      }
+      state.candles.set(sym + "|" + tf, arr);
+    });
+  });
+  state.heatRsi.clear();
+  if (Array.isArray(p.heat)) p.heat.forEach(function (h) { if (state.universe.has(h[0])) state.heatRsi.set(h[0], { rsi: h[1], prev: h[2] }); });
+  state.lastData = Date.now(); state.lastRestTicker = Date.now(); state.lastTicker = Date.now();
+  state.deepCount = deepSymbols().filter(function (s2) { return state.candles.has(s2 + "|1h"); }).length;
+  return state.universe.size > 0;
+}
+function saveSnapshot(p) {
+  try {
+    var raw = JSON.stringify(p);
+    if (raw.length > 4200000 && p.candles) {
+      var slim = { v: p.v, ts: p.ts, count: p.count, tickers: p.tickers, heat: p.heat, candles: {} };
+      Object.keys(p.candles).forEach(function (sym) { slim.candles[sym] = { "1h": p.candles[sym]["1h"] }; });
+      raw = JSON.stringify(slim);
+    }
+    localStorage.setItem("alpha-allhalal-v2", raw);
+  } catch (e) {}
+}
+function loadSnapshot() {
+  try {
+    var raw = localStorage.getItem("alpha-allhalal-v2"); if (!raw) return null;
+    var p = JSON.parse(raw);
+    if (!p || Date.now() - (p.ts || 0) > 6 * 3600 * 1000) return null;
+    return p;
+  } catch (e) { return null; }
+}
+function fetchBootstrap() {
+  var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 30000) : null;
+  return fetch("/api/bootstrap", ctrl ? { signal: ctrl.signal } : {}).then(function (r) {
+    if (!r.ok) throw new Error("http " + r.status);
+    return r.json();
+  }).then(function (p) { if (timer) clearTimeout(timer); return p; });
 }
 function notifySignal(sym, side, method, price) {
   var pop = document.getElementById("popup");
@@ -526,8 +671,9 @@ function ago(ts) {
   if (s < 3600) return Math.floor(s / 60) + "m " + (s % 60) + "s ago";
   return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m ago";
 }
-function counts(id) {
+function counts(id, scope) {
   var rows = state.results[id] || [];
+  if (scope === "halal") rows = rows.filter(function (r) { return HALAL_SET[base(r.sym)]; });
   return {
     confirmed: rows.filter(function (r) { return r.stage === "confirmed"; }).length,
     ready: rows.filter(function (r) { return r.stage === "ready"; }).length,
@@ -565,7 +711,7 @@ function coinRow(row, methodId) {
     "<span class='muted small'>In this stage since " + ago(row.since) + ". 24h volume $" + fmtVol(row.quoteVol) + ".</span></div></div></article>";
 }
 function methodCard(m) {
-  var c = counts(m.id);
+  var c = counts(m.id, state.scanScope);
   return "<a class='card method-card' href='#method/" + m.id + "'><div class='method-card-head'><h3>" + esc(m.name) + "</h3>" +
     (m.badge ? "<span class='plan-badge'>" + m.badge + "</span>" : "") + "</div>" +
     "<p class='muted small'>Timeframes: " + esc(m.tf) + "</p>" +
@@ -591,17 +737,24 @@ var ZONES = [
   { id: "z5", label: "Strong", range: "60–70", test: function (r) { return r >= 60 && r < 70; } },
   { id: "z6", label: "Overbought", range: "70+", test: function (r) { return r >= 70; } }
 ];
-function heatTiles() {
-  var ranked = rankedSymbols().slice(0, 300);
+function heatTiles(scope) {
+  var ranked = rankedSymbols();
   var items = [];
   ranked.forEach(function (sym) {
+    if (scope === "halal" && !HALAL_SET[base(sym)]) return;
     var candles = state.candles.get(sym + "|1h");
-    if (!candles) return;
-    var r = rsiOf(candles);
-    if (r.now === null) return;
-    items.push({ sym: sym, rsi: r.now, prev: r.prev, change: (state.tickers.get(sym) || {}).change || 0 });
+    var r = candles ? rsiOf(candles) : null;
+    var now = r && r.now !== null ? r.now : (state.heatRsi.get(sym) || {}).rsi;
+    var prev = r && r.prev !== null ? r.prev : (state.heatRsi.get(sym) || {}).prev;
+    if (now === null || now === undefined) return;
+    items.push({ sym: sym, rsi: now, prev: prev === undefined ? null : prev, change: (state.tickers.get(sym) || {}).change || 0 });
   });
   return items;
+}
+function scopeButtons(kind, scope, allN, halalN) {
+  return "<div class='chips scope-row' role='group' aria-label='Coin scope'>" +
+    "<button type='button' class='chip scope-chip" + (scope === "all" ? " active" : "") + "' data-" + kind + "-scope='all' aria-pressed='" + (scope === "all") + "'>All coins <b>" + allN + "</b></button>" +
+    "<button type='button' class='chip scope-chip" + (scope === "halal" ? " active" : "") + "' data-" + kind + "-scope='halal' aria-pressed='" + (scope === "halal") + "'>All halal coins <b>" + halalN + "</b></button></div>";
 }
 function viewOverview() {
   var all = Array.from(state.tickers.values());
@@ -612,7 +765,7 @@ function viewOverview() {
   var hour = new Date().getHours();
   var greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   var btc = state.tickers.get("BTCUSDT") || {}, eth = state.tickers.get("ETHUSDT") || {};
-  var heat = heatTiles().sort(function (a, b) { return a.rsi - b.rsi; });
+  var heatAll = heatTiles("all"); var heat = heatTiles(state.heatScope).sort(function (a, b) { return a.rsi - b.rsi; });
   var zone = ZONES.filter(function (z) { return z.id === state.heatZone; })[0] || ZONES[0];
   var zoneCount = function (z) { return z.id === "all" ? heat.length : heat.filter(function (h) { return z.test(h.rsi); }).length; };
   var filtered = heat.filter(function (h) { return zone.test(h.rsi); });
@@ -627,7 +780,7 @@ function viewOverview() {
     return "<button type='button' class='zone-seg seg-" + z.id + (state.heatZone === z.id ? " active" : "") + "' data-zone='" + z.id +
       "' style='flex:" + Math.max(n, heat.length * 0.012) + "' title='" + z.label + " " + z.range + "' aria-label='" + z.label + " " + z.range + ", " + n + " coins' aria-pressed='" + (state.heatZone === z.id) + "'>" + n + "</button>";
   }).join("");
-  var zoneChips = ZONES.map(function (z) {
+  var zoneChips = ZONES.slice(1).map(function (z) {
     return "<button type='button' class='chip" + (state.heatZone === z.id ? " active" : "") + "' data-zone='" + z.id + "' aria-pressed='" + (state.heatZone === z.id) + "'>" +
       (z.id === "all" ? "" : "<span class='chip-dot dot-" + z.id + "'></span>") + z.label +
       (z.range ? " <span class='chip-range'>" + z.range + "</span>" : "") + " <b>" + zoneCount(z) + "</b></button>";
@@ -644,17 +797,18 @@ function viewOverview() {
     "<h1 class='hero-title'>" + mood + "</h1>" +
     "<p class='hero-sub'>" + up + " of " + all.length + " coins are up in the last 24 hours, " + down + " are down.</p>" +
     "<div class='mood-bar' role='img' aria-label='" + up + " coins up, " + down + " down'><div class='mood-up' style='width:" + upPct + "%'></div><div class='mood-down' style='flex:1'></div></div>" +
-    "<p class='hero-live'><span class='dot " + liveState().cls + "' id='hero-dot'></span> <span id='hero-live-text'>" + liveState().text + "</span> \u00b7 scanning " + state.universe.size + " coins on Binance</p></div>" +
+    "<p class='hero-live'><span class='dot " + liveState().cls + "' id='hero-dot'></span> <span id='hero-live-text'>" + liveState().text + "</span> \u00b7 scanning " + state.universe.size + " Binance coins \u00b7 " + halalCount() + " halal-screened</p></div>" +
     "<div class='hero-prices'>" +
       "<a class='hero-price' href='#coin/BTCUSDT'><span class='muted small'>Bitcoin</span><div class='big-price'>" + fmtPrice(btc.price) + "</div><span class='" + (btc.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(btc.change) + " today</span></a>" +
       "<a class='hero-price' href='#coin/ETHUSDT'><span class='muted small'>Ethereum</span><div class='big-price'>" + fmtPrice(eth.price) + "</div><span class='" + (eth.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(eth.change) + " today</span></a>" +
     "</div></section>" +
-    "<section class='panel heat-panel'><h2>RSI heatmap</h2><p class='muted'>1-hour RSI of " + heat.length + " coins, updated " + ago(state.lastCheck) + ". Tap a zone to filter.</p>" +
+    "<section class='panel heat-panel'><h2>RSI heatmap</h2><p class='muted'>1-hour RSI of " + heat.length + (state.heatScope === "halal" ? " halal-screened" : "") + " coins, updated " + ago(state.lastCheck) + ". Tap a zone to filter. Halal screening research, not a fatwa.</p>" +
+    scopeButtons("heat", state.heatScope, heatAll.length, halalCount()) +
     (heat.length ? "<div class='zone-bar' role='group' aria-label='RSI zones'>" + zoneBar + "</div>" : "") +
     "<div class='chips'>" + zoneChips + "</div>" +
     (tiles ? "<div class='heat'>" + tiles + "</div>" +
       (filtered.length > shown.length ? "<button type='button' class='show-all' id='heat-show-all'>Show all " + filtered.length + " coins</button>" : "")
-      : "<div class='empty'>RSI candles are still loading. This fills in automatically.</div>") + "</section>" +
+      : "<div class='empty'>Loading market data\u2026</div>") + "</section>" +
     "<div class='section-head'><h2>Scanner zones</h2><a class='muted' href='#scanners'>All scanners</a></div>" +
     "<div class='grid zone-grid'>" + METHODS.slice(0, 4).map(zoneCard).join("") + "</div>" +
     "<section class='panel' style='margin-top:18px'><h2>Latest confirmed signals</h2>" +
@@ -663,15 +817,16 @@ function viewOverview() {
     "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>In-app popup always. Sound and desktop notification only if you turn alerts on with the bell button above. No Telegram alerts.</p></section>";
 }
 function viewScanners() {
-  return "<h1 class='page-title'>Scanners</h1><p class='lead'>Each scanner checks every tracked coin every few seconds. Coins that pass every rule are confirmed; coins that are close show up as ready or watching, so you can prepare.</p>" +
+  return "<h1 class='page-title'>Scanners</h1><p class='lead'>Each scanner checks coins live as Binance streams update. Coins that pass every rule are confirmed; coins that are close show up as ready or watching, so you can prepare.</p>" +
+    scopeButtons("scan", state.scanScope, state.universe.size, halalCount()) +
     "<div class='grid scanners-grid'>" + METHODS.map(methodCard).join("") + "</div>" +
-    "<p class='muted small' style='margin-top:14px'>Checked " + ago(state.lastCheck) + " · " + state.universe.size + " USDT pairs tracked · deep checklist on top " + state.deepCount + " by volume.</p>";
+    "<p class='muted small' style='margin-top:14px'>Checked " + ago(state.lastCheck) + " · " + state.universe.size + " Binance USDT coins tracked · " + halalCount() + " halal-screened · deep checklist on " + state.deepCount + " coins (top 180 by volume + all halal). Screening research, not a fatwa.</p>";
 }
 function viewMethod(id) {
   var m = METHODS.filter(function (x) { return x.id === id; })[0];
   if (!m) return "<div class='empty'>Method not found. <a href='#scanners'>Back to scanners</a></div>";
-  var c = counts(id);
-  var rows = (state.results[id] || []).filter(function (r) { return r.stage === state.methodTab; });
+  var c = counts(id, state.scanScope);
+  var rows = (state.results[id] || []).filter(function (r) { return r.stage === state.methodTab && (state.scanScope !== "halal" || HALAL_SET[base(r.sym)]); });
   if (state.methodFilter) rows = rows.filter(function (r) { return r.sym.indexOf(state.methodFilter.toUpperCase()) >= 0; });
   if (state.methodSort === "change") rows.sort(function (a, b) { return b.change - a.change; });
   else if (state.methodSort === "volume") rows.sort(function (a, b) { return b.quoteVol - a.quoteVol; });
@@ -680,10 +835,11 @@ function viewMethod(id) {
     return "<button type='button' class='tab" + (state.methodTab === t ? " active" : "") + "' data-tab='" + t + "'>" +
       t.charAt(0).toUpperCase() + t.slice(1) + " <span class='tab-count'>" + c[t] + "</span></button>";
   }).join("");
-  var coinScope = id === "gainers" ? state.universe.size : state.deepCount;
+  var coinScope = state.scanScope === "halal" ? halalCount() : (id === "gainers" ? state.universe.size : state.deepCount);
   return "<div class='page-head'><h1 class='page-title'>" + esc(m.name) +
     (m.badge ? " <span class='plan-badge plan-badge-lg'>" + m.badge + "</span>" : "") + "</h1>" +
     "<p class='page-meta'>Checked " + ago(state.lastCheck) + "<br>" + coinScope + " coins on " + esc(m.tf) + "</p></div>" +
+    scopeButtons("scan", state.scanScope, state.universe.size, halalCount()) +
     "<section class='panel method-panel'><div class='method-tools'>" +
     "<div class='tabs' role='tablist'>" + tabs + "</div>" +
     "<div class='method-filter-wrap'><select id='method-sort' aria-label='Sort by'>" +
@@ -694,7 +850,7 @@ function viewMethod(id) {
     "<input id='method-filter' type='search' placeholder='Filter coins' aria-label='Filter coins' value='" + esc(state.methodFilter) + "'></div></div>" +
     (rows.length ? "<div class='rows'>" + rows.slice(0, 80).map(function (r) { return coinRow(r, id); }).join("") + "</div>" +
       (rows.length > 80 ? "<p class='muted small'>Showing first 80 of " + rows.length + ". Use filter to narrow down.</p>" : "")
-      : "<div class='empty'>No " + state.methodTab + " coins in " + esc(m.name) + " right now. The scanner re-checks every 5 seconds.</div>") +
+      : "<div class='empty'>No " + state.methodTab + " coins in " + esc(m.name) + " right now. The scanner re-checks live on every Binance stream update.</div>") +
     "</section>";
 }
 
@@ -756,7 +912,7 @@ function viewPricing() {
   var p = CFG.pricing || {};
   var plans = [p.monthly, p.threeMonth, p.sixMonth].filter(Boolean);
   var includes = (p.includes || []).map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("");
-  return "<h1 class='page-title'>Pricing</h1><p class='lead'>Same plans for everyone: full access to every scanner, RSI heatmap with all zones, live Binance market data.</p>" +
+  return "<h1 class='page-title'>Pricing</h1><p class='lead'>Same plans for everyone: full access to every scanner, all coins plus halal-screened filter, RSI heatmap with all zones, live Binance market data.</p>" +
     "<div class='grid grid-3'>" + plans.map(function (plan) {
       return "<section class='card price-card" + (plan.popular ? " popular" : "") + "'>" +
         (plan.popular ? "<span class='price-tag'>Popular</span>" : "") +
@@ -799,6 +955,7 @@ function viewCoin(sym, methodId) {
     "<h1>" + esc(base(sym)) + "/USDT</h1>" +
     "<p class='lead'><span class='big-price'>" + fmtPrice(t.price) + "</span> <span class='" + (t.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(t.change) + " 24h</span></p>" +
     "<p class='muted'>24h volume $" + fmtVol(t.quoteVol) + " · 1H RSI " + fix1(r.now) + " · Checked " + ago(state.lastCheck) + "</p>" +
+    "<p class='muted small'>" + (HALAL_CONFIRMED[base(sym)] ? "Halal-screened: confirmed by multiple screening sources. Screening research, not a fatwa." : HALAL_SET[base(sym)] ? "Halal-screened: single-source listing, scholars differ. Screening research, not a fatwa." : "Not in the halal-screened list.") + "</p>" +
     "<div class='chips'>" + tfs + "</div>" +
     (candles.length ? "<div class='chart-wrap'><div class='chart-tools'><span class='muted small'>Drag to pan \u00b7 scroll or pinch to zoom \u00b7 tap/hover for OHLC</span><button type='button' class='chip' id='chart-reset'>Reset view</button></div><canvas class='chart' id='coin-chart' width='1100' height='320' tabindex='0' role='img' aria-label='Interactive candle chart for " + esc(sym) + " " + coinTf + ". Drag to pan, scroll or pinch to zoom, arrow keys pan, plus and minus zoom, 0 resets.'></canvas><div class='chart-tip' id='chart-tip' hidden></div></div>"
                     : "<div class='empty'>Candles for " + coinTf.toUpperCase() + " are loading\u2026</div>") +
@@ -1023,6 +1180,12 @@ function bindView(r) {
       btn.setAttribute("aria-expanded", open ? "true" : "false");
     });
   });
+  document.querySelectorAll("[data-heat-scope]").forEach(function (b) {
+    b.addEventListener("click", function () { state.heatScope = b.getAttribute("data-heat-scope"); state.heatShowAll = false; render(true); });
+  });
+  document.querySelectorAll("[data-scan-scope]").forEach(function (b) {
+    b.addEventListener("click", function () { state.scanScope = b.getAttribute("data-scan-scope"); render(true); });
+  });
   document.querySelectorAll("[data-zone]").forEach(function (b) {
     b.addEventListener("click", function () { state.heatZone = b.getAttribute("data-zone"); state.heatShowAll = false; render(true); });
   });
@@ -1136,36 +1299,52 @@ function boot() {
   document.addEventListener("keydown", function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); search.focus(); search.select(); }
   });
-  loadUniverse().then(function () {
-    state.booted = true;
+  function startLive() {
+    if (state.started) { runScan(); render(true); return; }
+    state.started = true; state.booted = true;
     var list = document.getElementById("coin-list");
-    list.innerHTML = rankedSymbols().slice(0, 400).map(function (s) { return "<option value='" + base(s) + "'>"; }).join("");
+    list.innerHTML = rankedSymbols().map(function (s2) { return "<option value='" + base(s2) + "'>"; }).join("");
     connectWs();
-    var ranked = rankedSymbols();
-    queueCandles(ranked.slice(0, 300), ["1h"], 220);
-    queueCandles(ranked.slice(0, 170), ["30m", "15m"], 120);
-    queueCandles(ranked.slice(0, 170), ["4h"], 160);
-    queueCandles(ranked.slice(0, 170), ["1d"], 220);
     runScan();
-    setInterval(runScan, 5000);
+    setInterval(runScan, 5000); /* safety full recheck; live streams recheck within ~200ms */
     setInterval(paintLive, 1000);
     setInterval(function () { if (!state.wsOn) loadTickers().catch(function () {}); }, 10000);
-    /* Safe candle refresh: rotate small batches, far below Binance weight limits.
-       Klines weight is 2 per call at this limit; 24 calls/min = 48 weight/min. */
+    setInterval(function () {
+      if (!state.apiMode) return;
+      fetchBootstrap().then(function (p) { if (applyBootstrap(p)) { saveSnapshot(p); runScan(); } }).catch(function () {});
+    }, 25000);
     var refreshIdx = 0;
     setInterval(function () {
-      var top = rankedSymbols().slice(0, 170);
+      if (state.apiMode) return;
+      var top = rankedSymbols();
       var batch = [];
       for (var i = 0; i < 6; i++) batch.push(top[(refreshIdx + i) % top.length]);
       refreshIdx = (refreshIdx + 6) % Math.max(1, top.length);
       queueCandles(batch, ["1h", "30m", "15m", "4h"], 220);
     }, 15000);
-    setInterval(function () { queueCandles(rankedSymbols().slice(0, 60), ["1d"], 220); }, 30 * 60 * 1000);
     render(true);
+  }
+  function directLoad() {
+    return loadUniverse().then(function () {
+      var ranked = rankedSymbols();
+      queueCandles(deepSymbols(), ["1h", "30m", "15m", "4h", "1d"], 220);
+      queueCandles(ranked, ["1h"], 220);
+      startLive();
+    });
+  }
+  window.__alphaLive = { onKlineEvent: onKlineEvent, scheduleScan: scheduleScan, runScanDirty: runScanDirty };
+  var snap = loadSnapshot();
+  if (snap && applyBootstrap(snap)) startLive(); /* instant paint from last visit */
+  fetchBootstrap().then(function (p) {
+    if (!applyBootstrap(p)) throw new Error("bad payload");
+    state.apiMode = true; saveSnapshot(p); startLive();
   }).catch(function () {
-    var view = document.getElementById("view");
-    view.innerHTML = "<div class='empty'><h2>Live data could not load</h2><p>Binance public API did not answer. Check your internet, then retry.</p><button class='btn btn-primary' type='button' onclick='location.reload()'>Retry</button></div>";
-    paintLive();
+    if (state.started) { directLoad().catch(function () {}); return; }
+    directLoad().catch(function () {
+      var view = document.getElementById("view");
+      view.innerHTML = "<div class='empty'><h2>Live data could not load</h2><p>Binance public API did not answer. Check your internet, then retry.</p><button class='btn btn-primary' type='button' onclick='location.reload()'>Retry</button></div>";
+      paintLive();
+    });
   });
 }
 if (typeof document !== "undefined") {
@@ -1173,6 +1352,6 @@ if (typeof document !== "undefined") {
   else boot();
 }
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock };
+  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair };
 }
 })();

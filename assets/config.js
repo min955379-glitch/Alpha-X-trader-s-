@@ -5,7 +5,7 @@
 const SITE_CONFIG = {
   brand: "Alpha-X-trader-s-",
   tagline: "Find better coins. Save time. Trade smarter.",
-  description: "Alpha-X-trader-s- scans Binance USDT pairs around the clock and shows which coins match each of the 8 methods, with an RSI heatmap of the market.",
+  description: "Alpha-X-trader-s- scans Binance USDT coins, with a halal-screened filter, around the clock and shows which coins match each of the 8 methods, with an RSI heatmap of the market.",
   ownerName: "",
   whatsappNumber: "",
   whatsappName: "",
@@ -20,6 +20,7 @@ const SITE_CONFIG = {
     sixMonth: { title: "6 months", price: "PKR 7,999", period: "for 6 months", note: "PKR 1,333 a month, save 11%", popular: false },
     includes: [
       "Full access to every scanner",
+      "Halal-screened coins only",
       "RSI heatmap with all zones",
       "Live Binance market data",
       "Regular updates",
