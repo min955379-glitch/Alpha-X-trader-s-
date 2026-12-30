@@ -336,7 +336,8 @@ var state = {
   lastCheck: 0, lastData: 0, wsOn: false, booted: false, initialScanDone: false,
   heatZone: "all", heatScope: "all", scanScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage",
   alertsOn: false, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false,
-  chartStream: "", chartRaf: 0, lastChartPrice: 0
+  chartStream: "", chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
+  notifications: [], notifSeq: 0, notifPanelOpen: false
 };
 var CHART_TFS = ["1m", "15m", "30m", "1h", "4h", "1d"];
 var TF_MS = { "1m": 60000, "15m": 900000, "30m": 1800000, "1h": 3600000, "4h": 14400000, "1d": 86400000 };
@@ -724,17 +725,188 @@ function fetchBootstrap() {
     return r.json();
   }).then(function (p) { if (timer) clearTimeout(timer); return p; });
 }
-function notifySignal(sym, side, method, price) {
-  var pop = document.getElementById("popup");
-  if (pop) {
-    pop.hidden = false;
-    pop.innerHTML = "<b>New signal: " + esc(base(sym)) + " " + side + "</b><br>" + esc(method) + " · " + fmtPrice(price) +
-      " · just now<br><a class='btn btn-primary' style='margin-top:10px' href='#coin/" + sym + "'>Open " + esc(base(sym)) + "</a> " +
-      "<button class='btn' style='margin-top:10px' type='button' data-popup-close>Close</button>";
-    if (state.popupTimer) clearTimeout(state.popupTimer);
-    state.popupTimer = setTimeout(function () { pop.hidden = true; }, 12000);
+/* ---------- bell notification centre + compact stacked toasts ----------
+   Client priority: every signal visible stacked with coin + method.
+   Ibrahim priority: screen must not be blocked. Compromise: compact
+   toasts, max 3 on screen (2 on small mobile), short expiry, and the
+   full history collects in the top-right bell, newest on top. */
+var TOAST_TTL = 15000;
+var NOTIF_KEY = "alphaNotificationsV1";
+function toastLimit() {
+  var w = (typeof window !== "undefined" && window.innerWidth) || 1366;
+  return w < 430 ? 2 : 3;
+}
+function toastStackEl() { return document.getElementById("signal-stack"); }
+function placeToastStack() {
+  var stack = toastStackEl(); if (!stack) return;
+  var w = chartWrapEl();
+  if (chartFsActive() && w) { if (stack.parentElement !== w) w.appendChild(stack); }
+  else if (stack.parentElement !== document.body) document.body.appendChild(stack);
+}
+function toastVisibleIds() {
+  return state.signalToasts.slice(0, toastLimit()).map(function (t) { return t.id; });
+}
+function renderToastStack() {
+  var stack = toastStackEl(); if (!stack) return;
+  placeToastStack();
+  var limit = toastLimit();
+  var queued = Math.max(0, state.signalToasts.length - limit);
+  var html = state.signalToasts.slice(0, limit).map(function (t) {
+    var sell = t.side === "SELL";
+    return "<div class='signal-toast" + (sell ? " sell" : "") +
+      "' role='alert' data-toast-id='" + t.id + "'>" +
+      "<div class='signal-toast-main'><b>New signal: " + esc(base(t.sym)) + " " + esc(t.side) + "</b>" +
+      "<span class='signal-toast-meta'>" + esc(t.method) + " \u00b7 " + fmtPrice(t.price) +
+      " \u00b7 <span data-toast-ago='" + t.id + "'>" + ago(t.time) + "</span></span></div>" +
+      "<div class='signal-toast-actions'><a class='btn btn-primary' href='#coin/" + esc(t.sym) +
+      "' data-toast-open='" + t.id + "'>Open " + esc(base(t.sym)) + "</a>" +
+      "<button type='button' class='signal-toast-close' data-toast-close='" + t.id +
+      "' aria-label='Close " + esc(base(t.sym)) + " signal' title='Close'>\u00d7</button></div></div>";
+  }).join("");
+  if (queued > 0) html += "<button type='button' class='signal-more' data-open-notifications>+" + queued +
+    " more in notifications \u2014 tap bell</button>";
+  stack.innerHTML = html;
+  stack.hidden = state.signalToasts.length === 0 || state.notifPanelOpen;
+}
+function armToast(t) {
+  if (t.timer) clearTimeout(t.timer);
+  t.timer = setTimeout(function () { dismissToast(t.id); }, Math.max(250, t.remaining));
+  t.armedAt = Date.now();
+}
+function pauseToast(t) {
+  if (t.paused) return;
+  t.paused = true;
+  if (t.timer) clearTimeout(t.timer);
+  t.remaining = Math.max(250, t.remaining - (Date.now() - (t.armedAt || Date.now())));
+}
+function resumeToast(t) {
+  if (!t.paused) return;
+  t.paused = false;
+  armToast(t);
+}
+function dismissToast(id) {
+  var i = state.signalToasts.findIndex(function (t) { return t.id === id; });
+  if (i < 0) return;
+  if (state.signalToasts[i].timer) clearTimeout(state.signalToasts[i].timer);
+  state.signalToasts.splice(i, 1);
+  renderToastStack();
+}
+function clearToasts() {
+  state.signalToasts.forEach(function (t) { if (t.timer) clearTimeout(t.timer); });
+  state.signalToasts = [];
+  renderToastStack();
+}
+/* ---- bell history: newest on top, kept in localStorage ---- */
+function saveNotifications() {
+  try { localStorage.setItem(NOTIF_KEY, JSON.stringify(state.notifications.slice(0, 100))); } catch (e) {}
+}
+function loadNotifications() {
+  try {
+    var rows = JSON.parse(localStorage.getItem(NOTIF_KEY) || "[]");
+    if (Array.isArray(rows)) {
+      state.notifications = rows.filter(function (n) {
+        return n && n.sym && n.side && n.method && n.time;
+      }).slice(0, 100);
+      state.notifSeq = state.notifications.reduce(function (m, n) { return Math.max(m, n.id || 0); }, 0);
+    }
+  } catch (e) { state.notifications = []; }
+  renderBell();
+  renderNotifPanel();
+}
+function unreadCount() {
+  return state.notifications.filter(function (n) { return !n.read; }).length;
+}
+function renderBell() {
+  var bell = document.getElementById("bell-btn");
+  var badge = document.getElementById("bell-badge");
+  if (!bell || !badge) return;
+  var n = unreadCount();
+  badge.textContent = n > 99 ? "99+" : String(n);
+  badge.hidden = n === 0;
+  bell.setAttribute("aria-label", n ? "Notifications, " + n + " unread" : "Notifications");
+  bell.setAttribute("title", n ? "Notifications (" + n + " unread)" : "Notifications");
+  bell.setAttribute("aria-expanded", state.notifPanelOpen ? "true" : "false");
+}
+function renderNotifPanel() {
+  var panel = document.getElementById("notif-panel");
+  var list = document.getElementById("notif-list");
+  if (!panel || !list) return;
+  panel.hidden = !state.notifPanelOpen;
+  var sound = panel.querySelector("[data-alerts-toggle]");
+  if (sound) {
+    sound.setAttribute("aria-pressed", state.alertsOn ? "true" : "false");
+    sound.textContent = "Sound & desktop alerts: " + (state.alertsOn ? "On" : "Off");
   }
-  if (state.alertsOn) {
+  if (!state.notifications.length) {
+    list.innerHTML = "<div class='notif-empty'>No notifications yet.<br>New signals will collect here.</div>";
+    return;
+  }
+  list.innerHTML = state.notifications.map(function (n) {
+    var sell = n.side === "SELL";
+    return "<div class='notif-item" + (sell ? " sell" : "") + (n.read ? "" : " unread") +
+      "' data-notif-id='" + n.id + "'><b>" + esc(base(n.sym)) + " " + esc(n.side) + "</b>" +
+      "<span class='signal-toast-meta'>" + esc(n.method) + " \u00b7 " + fmtPrice(n.price) +
+      " \u00b7 <span data-notif-ago='" + n.id + "'>" + ago(n.time) + "</span></span>" +
+      "<div class='notif-item-actions'><a class='btn btn-primary' href='#coin/" + esc(n.sym) +
+      "' data-notif-open='" + n.id + "'>Open " + esc(base(n.sym)) + "</a></div></div>";
+  }).join("");
+}
+function markAllRead() {
+  var changed = false;
+  state.notifications.forEach(function (n) { if (!n.read) { n.read = true; changed = true; } });
+  if (changed) saveNotifications();
+  renderBell();
+}
+function openNotifications() {
+  state.notifPanelOpen = true;
+  markAllRead();
+  renderToastStack();
+  renderNotifPanel();
+  renderBell();
+  var close = document.querySelector("[data-notif-close]");
+  if (close) close.focus();
+}
+function closeNotifications(returnFocus) {
+  if (!state.notifPanelOpen) return;
+  state.notifPanelOpen = false;
+  renderToastStack();
+  renderNotifPanel();
+  renderBell();
+  if (returnFocus) {
+    var bell = document.getElementById("bell-btn");
+    if (bell) bell.focus();
+  }
+}
+function clearNotifications() {
+  state.notifications = [];
+  saveNotifications();
+  clearToasts();
+  renderNotifPanel();
+  renderBell();
+}
+function notifySignal(sym, side, method, price) {
+  var key = sym + "|" + method + "|" + side;
+  var now = Date.now();
+  var dupe = state.signalToasts.some(function (t) { return t.key === key && now - t.time < 60000; }) ||
+    state.notifications.some(function (n) { return n.key === key && now - n.time < 60000; });
+  if (!dupe) {
+    var toast = { id: ++state.toastSeq, key: key, sym: sym, side: side, method: method,
+      price: price, time: now, remaining: TOAST_TTL, paused: false, timer: null, armedAt: now };
+    state.signalToasts.unshift(toast); /* newest on top, older stay below */
+    if (state.signalToasts.length > 20) {
+      var dropped = state.signalToasts.splice(20);
+      dropped.forEach(function (t) { if (t.timer) clearTimeout(t.timer); });
+    }
+    armToast(toast);
+    renderToastStack();
+    state.notifications.unshift({ id: ++state.notifSeq, key: key, sym: sym, side: side,
+      method: method, price: price, time: now, read: state.notifPanelOpen });
+    if (state.notifications.length > 100) state.notifications = state.notifications.slice(0, 100);
+    saveNotifications();
+    renderBell();
+    if (state.notifPanelOpen) renderNotifPanel();
+  }
+  if (state.alertsOn && !dupe) {
     try {
       var ctx = new (window.AudioContext || window.webkitAudioContext)();
       var o = ctx.createOscillator(), g = ctx.createGain();
@@ -742,7 +914,7 @@ function notifySignal(sym, side, method, price) {
       o.start(); o.stop(ctx.currentTime + 0.25);
     } catch (e) {}
     if (window.Notification && Notification.permission === "granted") {
-      try { new Notification(BRAND + ": " + base(sym) + " " + side, { body: method + " confirmed at " + fmtPrice(price) }); } catch (e) {}
+      try { new Notification(BRAND + ": " + base(sym) + " " + side, { body: method + " confirmed at " + fmtPrice(price), tag: key }); } catch (e) {}
     }
   }
 }
@@ -901,7 +1073,7 @@ function viewOverview() {
     "<section class='panel' style='margin-top:18px'><h2>Latest confirmed signals</h2>" +
     (latest ? "<div class='table-wrap'><table><thead><tr><th>Coin</th><th>Side</th><th>Method</th><th>When</th><th class='num'>Signal price</th><th class='num'>Since</th></tr></thead><tbody>" + latest + "</tbody></table></div>"
             : "<div class='empty'>No confirmed signal yet in this session. New confirmed coins will appear here and pop up on screen.</div>") +
-    "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>In-app popup always. Sound and desktop notification only if you turn alerts on with the bell button above. No Telegram alerts.</p></section>";
+    "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>Compact stacked popups on screen, and every signal collects in the bell notifications (newest on top). Sound and desktop notification only if you turn alerts on inside the bell panel. No Telegram alerts.</p></section>";
 }
 function viewScanners() {
   return "<h1 class='page-title'>Scanners</h1><p class='lead'>Each scanner checks coins live as Binance streams update. Coins that pass every rule are confirmed; coins that are close show up as ready or watching, so you can prepare.</p>" +
@@ -1067,6 +1239,7 @@ function chartFsActive() {
 }
 function syncChartFs() {
   var on = chartFsActive();
+  placeToastStack();
   document.body.classList.toggle("chart-fs-open", on);
   var btn = document.getElementById("chart-fs-btn"), close = document.getElementById("chart-fs-close");
   if (btn) btn.setAttribute("aria-pressed", on ? "true" : "false");
@@ -1353,6 +1526,7 @@ function render(force) {
       drawChart(r.arg.toUpperCase()); paintLive(); return;
     }
   }
+  placeToastStack();
   if (r.name !== "coin" && state.chartStream) syncChartStream();
   var expandedSyms = [];
   view.querySelectorAll("[data-expand][aria-expanded='true']").forEach(function (b) { expandedSyms.push(b.getAttribute("data-sym")); });
@@ -1487,23 +1661,87 @@ function boot() {
   if (sidebar) sidebar.querySelectorAll("a").forEach(function (a) { a.addEventListener("click", function () { setDrawer(false); }); });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") {
-      if (chartFsActive()) exitChartFs(false);
-      var pop = document.getElementById("popup"); if (pop && !pop.hidden) pop.hidden = true;
+      if (state.notifPanelOpen) closeNotifications(true);
+      else if (chartFsActive()) exitChartFs(false);
+      else if (state.signalToasts.length) dismissToast(state.signalToasts[0].id);
       if (sidebar && sidebar.classList.contains("open")) { setDrawer(false); if (menuBtn) menuBtn.focus(); }
     }
   });
   document.addEventListener("click", function (e) {
-    if (e.target.closest && e.target.closest("[data-popup-close]")) document.getElementById("popup").hidden = true;
+    if (!e.target.closest) return;
+    if (e.target.closest("[data-open-notifications]")) { openNotifications(); return; }
+    if (e.target.closest("[data-notif-close]")) { closeNotifications(true); return; }
+    if (e.target.closest("[data-notif-clear]")) { clearNotifications(); return; }
+    var soundBtn = e.target.closest("[data-alerts-toggle]");
+    if (soundBtn) {
+      state.alertsOn = !state.alertsOn;
+      if (state.alertsOn && window.Notification && Notification.permission === "default") Notification.requestPermission();
+      renderNotifPanel();
+      return;
+    }
+    var notifOpen = e.target.closest("[data-notif-open]");
+    if (notifOpen) {
+      var nid = Number(notifOpen.getAttribute("data-notif-open"));
+      state.notifications.forEach(function (n) { if (n.id === nid) n.read = true; });
+      saveNotifications(); closeNotifications(false); renderBell();
+      return;
+    }
+    if (state.notifPanelOpen && !e.target.closest("#notif-panel") && !e.target.closest("#bell-btn")) {
+      closeNotifications(false);
+    }
+    var closeBtn = e.target.closest("[data-toast-close]");
+    if (closeBtn) { dismissToast(Number(closeBtn.getAttribute("data-toast-close"))); return; }
+    var openBtn = e.target.closest("[data-toast-open]");
+    if (openBtn) dismissToast(Number(openBtn.getAttribute("data-toast-open")));
+  });
+  document.addEventListener("pointerover", function (e) {
+    var el = e.target.closest && e.target.closest("[data-toast-id]");
+    if (!el) return;
+    var t = state.signalToasts.find(function (x) { return x.id === Number(el.getAttribute("data-toast-id")); });
+    if (t) pauseToast(t);
+  });
+  document.addEventListener("pointerout", function (e) {
+    var el = e.target.closest && e.target.closest("[data-toast-id]");
+    if (!el || (e.relatedTarget && el.contains(e.relatedTarget))) return;
+    var t = state.signalToasts.find(function (x) { return x.id === Number(el.getAttribute("data-toast-id")); });
+    if (t) resumeToast(t);
+  });
+  document.addEventListener("focusin", function (e) {
+    var el = e.target.closest && e.target.closest("[data-toast-id]");
+    if (!el) return;
+    var t = state.signalToasts.find(function (x) { return x.id === Number(el.getAttribute("data-toast-id")); });
+    if (t) pauseToast(t);
+  });
+  document.addEventListener("focusout", function (e) {
+    var el = e.target.closest && e.target.closest("[data-toast-id]");
+    if (!el || (e.relatedTarget && el.contains(e.relatedTarget))) return;
+    var t = state.signalToasts.find(function (x) { return x.id === Number(el.getAttribute("data-toast-id")); });
+    if (t) resumeToast(t);
+  });
+  setInterval(function () {
+    state.signalToasts.forEach(function (t) {
+      var el = document.querySelector("[data-toast-ago='" + t.id + "']");
+      if (el) el.textContent = ago(t.time);
+    });
+    if (state.notifPanelOpen) state.notifications.forEach(function (n) {
+      var el = document.querySelector("[data-notif-ago='" + n.id + "']");
+      if (el) el.textContent = ago(n.time);
+    });
+  }, 1000);
+  var toastResizeTimer = null;
+  window.addEventListener("resize", function () {
+    clearTimeout(toastResizeTimer);
+    toastResizeTimer = setTimeout(renderToastStack, 150);
   });
   var skip = document.querySelector(".skip");
   if (skip) skip.addEventListener("click", function (e) { e.preventDefault(); document.getElementById("view").focus(); });
   window.addEventListener("resize", function () { if (window.innerWidth >= 1024) setDrawer(false); else if (!sidebar.classList.contains("open")) sidebar.setAttribute("inert", ""); });
   setDrawer(false);
   var bell = document.getElementById("bell-btn");
+  loadNotifications();
   bell.addEventListener("click", function () {
-    state.alertsOn = !state.alertsOn;
-    bell.setAttribute("aria-pressed", state.alertsOn ? "true" : "false");
-    if (state.alertsOn && window.Notification && Notification.permission === "default") Notification.requestPermission();
+    if (state.notifPanelOpen) closeNotifications(true);
+    else openNotifications();
   });
   var search = document.getElementById("global-search");
   search.addEventListener("change", function () {
@@ -1561,12 +1799,16 @@ function boot() {
       startLive();
     });
   }
-  window.__alphaLive = { onKlineEvent: onKlineEvent, scheduleScan: scheduleScan, runScanDirty: runScanDirty, liveChartTick: liveChartTick, patchLiveCandle: patchLiveCandle, syncChartStream: syncChartStream };
+  window.__alphaLive = { onKlineEvent: onKlineEvent, scheduleScan: scheduleScan, runScanDirty: runScanDirty, liveChartTick: liveChartTick, patchLiveCandle: patchLiveCandle, syncChartStream: syncChartStream, notifySignal: notifySignal, dismissToast: dismissToast, clearToasts: clearToasts, armToast: armToast, openNotifications: openNotifications, closeNotifications: closeNotifications, clearNotifications: clearNotifications, loadNotifications: loadNotifications };
   var snap = loadSnapshot();
   if (snap && applyBootstrap(snap)) startLive(); /* instant paint from last visit */
   fetchBootstrap().then(function (p) {
     if (!applyBootstrap(p)) throw new Error("bad payload");
-    state.apiMode = true; saveSnapshot(p); startLive();
+    state.apiMode = true; saveSnapshot(p);
+    /* Slim snapshot scan is only a baseline: first fresh full scan must
+       not flood bell/toasts with every already-confirmed signal. */
+    if (state.started) state.initialScanDone = false;
+    startLive();
   }).catch(function () {
     if (state.started) { directLoad().catch(function () {}); return; }
     directLoad().catch(function () {
