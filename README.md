@@ -1,7 +1,9 @@
 # Alpha-X-trader-s-
 
-A live **Binance USDT-pair scanner with a halal-screened filter** with 8 methods, an RSI heatmap, and
-Confirmed / Ready / Watching checklists. Signals only.
+A live **Binance USDT spot BUY scanner with a halal-screened filter** with 8 methods, an RSI heatmap, and
+Confirmed / Buy forming / Watching checklists. Spot BUY signals only: in spot
+you buy first and exit after profit, so there are no futures-style short
+signals. Bearish setups simply show as no-buy/watching. Signals only.
 
 > Educational tool, not financial advice. Crypto trading is risky.
 
@@ -17,11 +19,13 @@ Confirmed / Ready / Watching checklists. Signals only.
 ## Methods (Guide checklists)
 
 V1 Scalping (1D+1H+30M), Order Block (1H+15M+4H), RSI Recovery (4H+1H),
-Price Action (4H+1H), Hidden Bullish (1H, BUY and SELL), FVG Strategy (1H),
+Price Action (4H+1H), Hidden Bullish (1H, BUY only), FVG Strategy (1H),
 Binance Top Gainers (24H+1H), ICT Method (4H+1H+15M).
 
-Confirmed = all checklist ticks. Ready = one tick missing.
-Watching = at least half ticked.
+Confirmed BUY = all checklist ticks, fired on the live forming candle
+without waiting for candle close. Buy forming (ready) = one tick missing,
+with an EARLY alert labelled not-confirmed. Watching = at least half ticked.
+No smoothing (no Heikin Ashi): raw Binance candles only.
 
 Where the original formula is not public (for example V1 colour), a
 documented research rule is used (EMA50/long-EMA + RSI state) — see the
@@ -38,14 +42,19 @@ Guide. It is not claimed to be the reference site's secret formula.
   feed, and a secret in a website would be stolen): one cached
   `/api/bootstrap` request (Vercel CDN, 25s + stale-while-revalidate)
   returns all tickers, heatmap RSI for all coins, and candles for deep-scan coins (top 180 by volume + all halal); then `!miniTicker@arr`
-  plus 15m/1h kline WebSocket streams update prices and forming candles
-  about every second. The coin chart (1M/15M/30M/1H/4H/1D) is visibly
+  plus 15m/1h kline streams on one WebSocket and 30m/4h kline streams on a
+  second WebSocket (each under the 1024-stream connection limit; 1d is
+  price-patched by miniTicker) update prices and forming candles about
+  every second. The status pill says so honestly if one connection drops. The coin chart (1M/15M/30M/1H/4H/1D) is visibly
   live: the open coin subscribes to its selected-timeframe kline stream
   (1M fetched on demand, not in the bootstrap payload) and every tick
   redraws the forming candle, last-price line and header price.
-- Scanner re-checks affected coins within about 200ms of a stream update,
-  with a 5-second safety recheck. No millisecond guarantee is claimed:
-  Binance public streams update about once per second.
+- Scanner re-checks affected coins within about 75ms of a stream update,
+  on the live forming candle, with a 5-second safety recheck. Cached
+  bootstrap data never overwrites a live forming candle. No millisecond
+  guarantee is claimed: Binance public streams update about once per
+  second, so the earliest possible signal is the first tick that
+  completes the checklist.
 - If the bootstrap API fails, the site falls back to direct Binance
   fetching. The site shows real counts and a stale-data
   warning instead of pretending.

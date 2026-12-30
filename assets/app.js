@@ -206,7 +206,7 @@ function evalMethod(id, d) {
       chk("Price left the zone", left, ob ? "Price " + fmtPrice(price) + " vs zone top " + fmtPrice(ob.high) : "No zone"),
       chk("Price back near the zone", near, ob ? "Distance to zone top " + pct(price, ob.high) : "No zone"),
       chk("15M retest", retest, "Last 12 x 15M candles checked against the zone"),
-      chk("15M close above zone", ob && last15.c > ob.high, "15M close " + fmtPrice(last15.c) + (ob ? " vs zone top " + fmtPrice(ob.high) : ""))
+      chk("15M live price above zone", ob && last15.c > ob.high, "15M live price " + fmtPrice(last15.c) + (ob ? " vs zone top " + fmtPrice(ob.high) : ""))
     ]};
   }
   if (id === "rsi-recovery") {
@@ -256,16 +256,9 @@ function evalMethod(id, d) {
       chk("RSI 30–40 (real)", r1.now !== null && r1.now >= 30 && r1.now <= 40, "1H RSI now " + fix1(r1.now)),
       chk("RSI turning up", r1.now !== null && r1.prev !== null && r1.now > r1.prev, fix1(r1.prev) + " → " + fix1(r1.now))
     ];
-    var sellChecks = [
-      chk("Hidden bearish: RSI down, price up", !rsiUp && !priceDown && r1.now !== null && rBack !== null, "Price 12h " + pct(price, back.c) + ", RSI " + fix1(rBack) + " → " + fix1(r1.now)),
-      chk("RSI above 50 (real)", r1.now !== null && r1.now > 50, "1H RSI now " + fix1(r1.now)),
-      chk("RSI turning down", r1.now !== null && r1.prev !== null && r1.now < r1.prev, fix1(r1.prev) + " → " + fix1(r1.now))
-    ];
-    var buyOk = buyChecks.filter(function (c) { return c.ok; }).length;
-    var sellOk = sellChecks.filter(function (c) { return c.ok; }).length;
-    return sellOk > buyOk
-      ? { side: "SELL", summary: "RSI " + fix1(rBack) + " → " + fix1(r1.now) + ", price up", checks: sellChecks }
-      : { side: "BUY", summary: "RSI " + fix1(rBack) + " → " + fix1(r1.now) + ", price down", checks: buyChecks };
+    /* SPOT only: a bearish hidden divergence is "no buy", never a
+       futures-style short signal. Spot = buy first, exit after profit. */
+    return { side: "BUY", summary: "RSI " + fix1(rBack) + " → " + fix1(r1.now) + ", price " + (priceDown ? "down" : "up"), checks: buyChecks };
   }
   if (id === "fvg") {
     var fvg = findFVG(c1h), highs2 = swingHighs(c1h).filter(function (s) { return !fvg || s.price < fvg.low; });
@@ -300,11 +293,11 @@ function evalMethod(id, d) {
     var fvgI = findFVG(c1h), obI = findOrderBlock(c1h);
     var up4 = uptrend(d.candles["4h"]);
     return { side: "BUY", summary: "Sweep " + (sweep ? "yes" : "no") + ", BOS " + (bos ? "yes" : "no") + ", 1H RSI " + fix1(r1.now), checks: [
-      chk("Liquidity sweep below prior low, close back above", sweep, priorLow !== null ? "Prior swing low " + fmtPrice(priorLow) : "No swing low yet"),
-      chk("Structure break (close above prior swing high)", bos, priorHigh !== null ? "Prior swing high " + fmtPrice(priorHigh) + ", price " + fmtPrice(price) : "No swing high yet"),
+      chk("Liquidity sweep below prior low, live price back above", sweep, priorLow !== null ? "Prior swing low " + fmtPrice(priorLow) : "No swing low yet"),
+      chk("Structure break (live price above prior swing high)", bos, priorHigh !== null ? "Prior swing high " + fmtPrice(priorHigh) + ", price " + fmtPrice(price) : "No swing high yet"),
       chk("Bullish FVG on 1H", !!fvgI, fvgI ? "Gap " + fmtPrice(fvgI.low) + " – " + fmtPrice(fvgI.high) : "No unfilled gap in last 18 1H candles"),
       chk("Order block zone holds", obI && price > obI.low, obI ? "Zone " + fmtPrice(obI.low) + " – " + fmtPrice(obI.high) : "No zone found"),
-      chk("4H trend up and 15M bullish close", up4.ok && last15i.c > last15i.o, up4.detail + "; 15M candle " + (last15i.c > last15i.o ? "green" : "red"))
+      chk("4H trend up and 15M live candle green", up4.ok && last15i.c > last15i.o, up4.detail + "; 15M candle " + (last15i.c > last15i.o ? "green" : "red"))
     ]};
   }
   return { side: "BUY", summary: "", checks: [] };
@@ -337,7 +330,7 @@ var state = {
   heatZone: "all", heatScope: "all", scanScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage",
   alertsOn: false, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false,
   chartStream: "", chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
-  notifications: [], notifSeq: 0, notifPanelOpen: false
+  notifications: [], notifSeq: 0, notifPanelOpen: false, ws2On: false, earlyAlertAt: new Map(), earlyAlertTimes: []
 };
 var CHART_TFS = ["1m", "15m", "30m", "1h", "4h", "1d"];
 var TF_MS = { "1m": 60000, "15m": 900000, "30m": 1800000, "1h": 3600000, "4h": 14400000, "1d": 86400000 };
@@ -383,22 +376,50 @@ function loadTickers() {
     state.lastData = Date.now(); state.lastRestTicker = Date.now(); state.lastTicker = Date.now();
   });
 }
-var ws = null, wsRetry = 0;
+var ws = null, wsRetry = 0, ws2 = null, ws2Retry = 0;
+/* Live forming candles on TWO connections (Binance allows 1024 streams
+   per connection; deep scan is ~282 coins, so 2 timeframes each):
+   main = miniTicker + 15m + 1h, second = 30m + 4h. 1d is price-patched
+   by miniTicker every tick. No API key, no smoothing, signals are
+   checked on the live forming candle — never waiting for candle close. */
+function klineStreams(tfs) {
+  var out = [];
+  deepSymbols().forEach(function (sym) {
+    var low = sym.toLowerCase();
+    tfs.forEach(function (tf) { out.push(low + "@kline_" + tf); });
+  });
+  return out;
+}
+function subscribeAll(sock, streams, idBase) {
+  for (var i = 0; i < streams.length; i += 100) {
+    try { sock.send(JSON.stringify({ method: "SUBSCRIBE", params: streams.slice(i, i + 100), id: idBase + i / 100 + 1 })); } catch (e) {}
+  }
+}
+function wsBaseFor(retry) {
+  return retry >= 2 ? "wss://data-stream.binance.vision" : ((CFG.binance && CFG.binance.wsBase) || "wss://stream.binance.com:9443");
+}
+function connectWs2() {
+  try { ws2 = new WebSocket(wsBaseFor(ws2Retry) + "/ws"); } catch (e) { scheduleWs2(); return; }
+  ws2.onopen = function () {
+    state.ws2On = true; ws2Retry = 0; state.lastWs2 = Date.now(); paintLive();
+    subscribeAll(ws2, klineStreams(["30m", "4h"]), 100);
+  };
+  ws2.onmessage = function (ev) {
+    var rows; try { rows = JSON.parse(ev.data); } catch (e) { return; }
+    if (rows && rows.data) rows = rows.data;
+    state.lastWs2 = Date.now();
+    if (rows && rows.e === "kline") onKlineEvent(rows);
+  };
+  ws2.onclose = function () { state.ws2On = false; paintLive(); scheduleWs2(); };
+  ws2.onerror = function () { try { ws2.close(); } catch (e) {} };
+}
+var ws2Timer = null;
+function scheduleWs2() { if (ws2Timer) return; ws2Retry = Math.min(ws2Retry + 1, 6); ws2Timer = setTimeout(function () { ws2Timer = null; connectWs2(); }, 1000 * Math.pow(2, ws2Retry)); }
 function connectWs() {
-  var wsBase = wsRetry >= 2 ? "wss://data-stream.binance.vision" : ((CFG.binance && CFG.binance.wsBase) || "wss://stream.binance.com:9443");
-  try { ws = new WebSocket(wsBase + "/stream?streams=!miniTicker@arr"); } catch (e) { scheduleWs(); return; }
+  try { ws = new WebSocket(wsBaseFor(wsRetry) + "/stream?streams=!miniTicker@arr"); } catch (e) { scheduleWs(); return; }
   ws.onopen = function () {
     state.wsOn = true; wsRetry = 0; paintLive();
-    /* Live forming candles: 15m + 1h kline streams for deep-scan coins
-       (top volume + all halal, under Binance 1024/connection limit). No key. */
-    var streams = [];
-    deepSymbols().forEach(function (sym) {
-      var low = sym.toLowerCase();
-      streams.push(low + "@kline_15m"); streams.push(low + "@kline_1h");
-    });
-    for (var i = 0; i < streams.length; i += 100) {
-      try { ws.send(JSON.stringify({ method: "SUBSCRIBE", params: streams.slice(i, i + 100), id: i / 100 + 1 })); } catch (e) {}
-    }
+    subscribeAll(ws, klineStreams(["15m", "1h"]), 0);
     state.chartStream = ""; syncChartStream();
   };
   ws.onmessage = function (ev) {
@@ -429,7 +450,11 @@ function scheduleWs() { if (wsTimer) return; wsRetry = Math.min(wsRetry + 1, 6);
 function liveState() {
   var now = Date.now();
   if (!state.booted) return { key: "connecting", text: "Connecting", cls: "" };
-  if (state.wsOn && now - (state.lastWs || 0) < 15000) return { key: "live", text: "Live market data", cls: "on" };
+  if (state.wsOn && now - (state.lastWs || 0) < 15000) {
+    if (state.ws2On && now - (state.lastWs2 || 0) < 30000) return { key: "live", text: "Live market data", cls: "on" };
+    return { key: "partial", text: "Live \\u00b7 30M/4H reconnecting", cls: "dot-amber" };
+  }
+  if (state.ws2On && now - (state.lastWs2 || 0) < 30000) return { key: "partial", text: "Live candles \\u00b7 price feed reconnecting", cls: "dot-amber" };
   if (now - (state.lastRestTicker || 0) < 25000) return { key: "backup", text: "Backup live \u00b7 10s", cls: "dot-amber" };
   if (now - (state.lastTicker || state.lastData || 0) > 30000) return { key: "stale", text: "Data stale", cls: "" };
   return { key: "reconnecting", text: "Reconnecting", cls: "" };
@@ -454,13 +479,13 @@ function chartCoinSym() {
   return r.name === "coin" ? r.arg.toUpperCase() : "";
 }
 /* One extra kline stream for the OPEN coin at the SELECTED timeframe
-   (1m/30m/4h/1d, or any tf for non-deep coins), so the forming candle
-   updates live intra-candle. Deep coins already stream 15m+1h. */
+   (1m/1d, or any tf for non-deep coins), so the forming candle
+   updates live intra-candle. Deep coins already stream 15m/30m/1h/4h. */
 function syncChartStream() {
   var sym = chartCoinSym();
   var want = "";
   if (sym && state.universe.has(sym)) {
-    var alreadyDeep = (coinTf === "15m" || coinTf === "1h") && deepSymbols().indexOf(sym) >= 0;
+    var alreadyDeep = ["15m", "30m", "1h", "4h"].indexOf(coinTf) >= 0 && deepSymbols().indexOf(sym) >= 0;
     if (!alreadyDeep) want = sym.toLowerCase() + "@kline_" + coinTf;
   }
   if (want === state.chartStream) return;
@@ -531,12 +556,12 @@ function onKlineEvent(msg) {
 }
 function scheduleScan() {
   if (state.scanTimer || !state.booted) return;
-  /* Coalesce stream bursts to one recheck per animation frame-ish window:
-     signal formation is rechecked within ~200ms, never waiting 5 seconds. */
+  /* Coalesce stream bursts briefly: affected coins are rechecked
+     within ~75ms of a tick, on the live forming candle. */
   state.scanTimer = setTimeout(function () {
     state.scanTimer = null;
     if (state.dirty.size) runScanDirty(); else runScan();
-  }, 200);
+  }, 75);
 }
 function rankedSymbols() {
   return Array.from(state.tickers.entries())
@@ -589,6 +614,28 @@ function deepSymbols() {
   return ranked.filter(function (s) { return set.has(s); });
 }
 function halalCount() { var n = 0; state.universe.forEach(function (s) { if (HALAL_SET[base(s)]) n++; }); return n; }
+/* Confirmed BUY fires the tick the checklist completes (live candle).
+   EARLY "BUY forming" fires once when a coin first becomes Ready
+   (one tick missing), deduped 15 min per coin+method and capped so
+   the bell never floods. Early is labelled not-confirmed. */
+function maybeSignal(m, sym, r, stage, prevStage, price, now) {
+  var key = m.id + "|" + sym;
+  if (stage === "confirmed" && !state.seenConfirmed.has(key)) {
+    state.seenConfirmed.add(key);
+    state.signals.unshift({ sym: sym, side: "BUY", method: m.name, methodId: m.id, time: now, price: price });
+    if (state.initialScanDone) notifySignal(sym, "BUY", m.name, price, "confirmed");
+  }
+  if (stage !== "confirmed") state.seenConfirmed.delete(key);
+  if (stage === "ready" && state.initialScanDone && prevStage !== "ready" && prevStage !== "confirmed") {
+    var last = state.earlyAlertAt.get(key) || 0;
+    state.earlyAlertTimes = state.earlyAlertTimes.filter(function (t) { return now - t < 600000; });
+    if (now - last >= 900000 && state.earlyAlertTimes.length < 4) {
+      state.earlyAlertAt.set(key, now);
+      state.earlyAlertTimes.push(now);
+      notifySignal(sym, "BUY", m.name, price, "early");
+    }
+  }
+}
 function runScan() {
   if (!state.tickers.size) return;
   var ranked = rankedSymbols();
@@ -608,16 +655,12 @@ function runScan() {
       var stage = stageOf(r.checks);
       if (stage === "none") return;
       var key = m.id + "|" + sym;
+      var prevStage = state.stageSince.has(key) ? state.stageSince.get(key).stage : "";
       if (!state.stageSince.has(key) || state.stageSince.get(key).stage !== stage) state.stageSince.set(key, { stage: stage, since: now });
-      rows.push({ sym: sym, side: r.side, stage: stage, checks: r.checks, summary: r.summary,
+      rows.push({ sym: sym, side: "BUY", stage: stage, checks: r.checks, summary: r.summary,
         ok: r.checks.filter(function (c) { return c.ok; }).length, total: r.checks.length,
         price: d.price, change: d.change, quoteVol: d.quoteVol, since: state.stageSince.get(key).since });
-      if (stage === "confirmed" && !state.seenConfirmed.has(key)) {
-        state.seenConfirmed.add(key);
-        state.signals.unshift({ sym: sym, side: r.side, method: m.name, methodId: m.id, time: now, price: d.price });
-        if (state.initialScanDone) notifySignal(sym, r.side, m.name, d.price);
-      }
-      if (stage !== "confirmed") state.seenConfirmed.delete(key);
+      maybeSignal(m, sym, r, stage, prevStage, d.price, now);
     });
     rows.sort(function (a, b) { return b.ok - a.ok || b.quoteVol - a.quoteVol; });
     state.results[m.id] = rows;
@@ -643,17 +686,13 @@ function runScanDirty() {
       var r = evalMethod(m.id, d);
       var stage = stageOf(r.checks);
       var key = m.id + "|" + sym;
-      if (stage === "none") { state.seenConfirmed.delete(key); return; }
+      if (stage === "none") { state.seenConfirmed.delete(key); state.stageSince.delete(key); return; }
+      var prevStage = state.stageSince.has(key) ? state.stageSince.get(key).stage : "";
       if (!state.stageSince.has(key) || state.stageSince.get(key).stage !== stage) state.stageSince.set(key, { stage: stage, since: now });
-      rows.push({ sym: sym, side: r.side, stage: stage, checks: r.checks, summary: r.summary,
+      rows.push({ sym: sym, side: "BUY", stage: stage, checks: r.checks, summary: r.summary,
         ok: r.checks.filter(function (c) { return c.ok; }).length, total: r.checks.length,
         price: d.price, change: d.change, quoteVol: d.quoteVol, since: state.stageSince.get(key).since });
-      if (stage === "confirmed" && !state.seenConfirmed.has(key)) {
-        state.seenConfirmed.add(key);
-        state.signals.unshift({ sym: sym, side: r.side, method: m.name, methodId: m.id, time: now, price: d.price });
-        if (state.initialScanDone) notifySignal(sym, r.side, m.name, d.price);
-      }
-      if (stage !== "confirmed") state.seenConfirmed.delete(key);
+      maybeSignal(m, sym, r, stage, prevStage, d.price, now);
     });
     rows.sort(function (a, b) { return b.ok - a.ok || b.quoteVol - a.quoteVol; });
     state.results[m.id] = rows;
@@ -667,10 +706,10 @@ function runScanDirty() {
 var TF_STEP = { "1m": 60000, "15m": 900000, "30m": 1800000, "1h": 3600000, "4h": 14400000, "1d": 86400000 };
 function applyBootstrap(p) {
   if (!p || !Array.isArray(p.tickers)) return false;
-  state.universe.clear(); state.tickers.clear();
   var wsFresh = state.wsOn && Date.now() - (state.lastWs || 0) < 15000;
   var livePrices = {};
   if (wsFresh) state.tickers.forEach(function (v, k) { livePrices[k] = v.price; });
+  state.universe.clear(); state.tickers.clear();
   p.tickers.forEach(function (t) {
     if (!isUsdtPair(t[0], t[0].replace(/USDT$/, ""))) return;
     state.universe.add(t[0]);
@@ -685,10 +724,9 @@ function applyBootstrap(p) {
         arr.push({ t: s.t + (i / 5) * (s.s || TF_STEP[tf] || 3600000), o: s.c[i], h: s.c[i + 1], l: s.c[i + 2], c: s.c[i + 3], v: s.c[i + 4] });
       }
       var prev = state.candles.get(sym + "|" + tf);
-      if (wsFresh && prev && prev.length && arr.length && prev[prev.length - 1].t >= arr[arr.length - 1].t) {
-        if (prev[prev.length - 1].t === arr[arr.length - 1].t) arr[arr.length - 1] = prev[prev.length - 1];
-        else arr.push(prev[prev.length - 1]);
-      }
+      /* Cached bootstrap must never overwrite a live forming candle. */
+      if (prev && prev.length && arr.length && prev[prev.length - 1].t > arr[arr.length - 1].t) arr.push(prev[prev.length - 1]);
+      else if (wsFresh && prev && prev.length && arr.length && prev[prev.length - 1].t === arr[arr.length - 1].t) arr[arr.length - 1] = prev[prev.length - 1];
       state.candles.set(sym + "|" + tf, arr);
     });
   });
@@ -752,10 +790,10 @@ function renderToastStack() {
   var limit = toastLimit();
   var queued = Math.max(0, state.signalToasts.length - limit);
   var html = state.signalToasts.slice(0, limit).map(function (t) {
-    var sell = t.side === "SELL";
-    return "<div class='signal-toast" + (sell ? " sell" : "") +
+    var early = t.kind === "early";
+    return "<div class='signal-toast" + (early ? " early" : "") +
       "' role='alert' data-toast-id='" + t.id + "'>" +
-      "<div class='signal-toast-main'><b>New signal: " + esc(base(t.sym)) + " " + esc(t.side) + "</b>" +
+      "<div class='signal-toast-main'><b>" + (early ? "EARLY \u2014 " + esc(base(t.sym)) + " BUY forming (not confirmed)" : "New signal: " + esc(base(t.sym)) + " BUY") + "</b>" +
       "<span class='signal-toast-meta'>" + esc(t.method) + " \u00b7 " + fmtPrice(t.price) +
       " \u00b7 <span data-toast-ago='" + t.id + "'>" + ago(t.time) + "</span></span></div>" +
       "<div class='signal-toast-actions'><a class='btn btn-primary' href='#coin/" + esc(t.sym) +
@@ -805,7 +843,7 @@ function loadNotifications() {
     var rows = JSON.parse(localStorage.getItem(NOTIF_KEY) || "[]");
     if (Array.isArray(rows)) {
       state.notifications = rows.filter(function (n) {
-        return n && n.sym && n.side && n.method && n.time;
+        return n && n.sym && n.side === "BUY" && n.method && n.time;
       }).slice(0, 100);
       state.notifSeq = state.notifications.reduce(function (m, n) { return Math.max(m, n.id || 0); }, 0);
     }
@@ -842,9 +880,9 @@ function renderNotifPanel() {
     return;
   }
   list.innerHTML = state.notifications.map(function (n) {
-    var sell = n.side === "SELL";
-    return "<div class='notif-item" + (sell ? " sell" : "") + (n.read ? "" : " unread") +
-      "' data-notif-id='" + n.id + "'><b>" + esc(base(n.sym)) + " " + esc(n.side) + "</b>" +
+    var early = n.kind === "early";
+    return "<div class='notif-item" + (early ? " early" : "") + (n.read ? "" : " unread") +
+      "' data-notif-id='" + n.id + "'><b>" + esc(base(n.sym)) + (early ? " BUY forming \u2014 EARLY (not confirmed)" : " BUY") + "</b>" +
       "<span class='signal-toast-meta'>" + esc(n.method) + " \u00b7 " + fmtPrice(n.price) +
       " \u00b7 <span data-notif-ago='" + n.id + "'>" + ago(n.time) + "</span></span>" +
       "<div class='notif-item-actions'><a class='btn btn-primary' href='#coin/" + esc(n.sym) +
@@ -884,29 +922,36 @@ function clearNotifications() {
   renderNotifPanel();
   renderBell();
 }
-function notifySignal(sym, side, method, price) {
-  var key = sym + "|" + method + "|" + side;
+function notifySignal(sym, side, method, price, kind) {
+  if (side !== "BUY") return; /* spot only: no short signals, ever */
+  kind = kind === "early" ? "early" : "confirmed";
+  var key = sym + "|" + method + "|BUY|" + kind;
   var now = Date.now();
-  var dupe = state.signalToasts.some(function (t) { return t.key === key && now - t.time < 60000; }) ||
-    state.notifications.some(function (n) { return n.key === key && now - n.time < 60000; });
+  var windowMs = kind === "early" ? 900000 : 60000;
+  var dupe = state.signalToasts.some(function (t) { return t.key === key && now - t.time < windowMs; }) ||
+    state.notifications.some(function (n) { return n.key === key && now - n.time < windowMs; });
   if (!dupe) {
-    var toast = { id: ++state.toastSeq, key: key, sym: sym, side: side, method: method,
+    var toast = { id: ++state.toastSeq, key: key, sym: sym, side: "BUY", kind: kind, method: method,
       price: price, time: now, remaining: TOAST_TTL, paused: false, timer: null, armedAt: now };
-    state.signalToasts.unshift(toast); /* newest on top, older stay below */
+    if (kind === "early") {
+      /* confirmed toasts stay above early ones */
+      var at = state.signalToasts.findIndex(function (t) { return t.kind === "early"; });
+      if (at < 0) state.signalToasts.push(toast); else state.signalToasts.splice(at, 0, toast);
+    } else state.signalToasts.unshift(toast); /* newest confirmed on top */
     if (state.signalToasts.length > 20) {
       var dropped = state.signalToasts.splice(20);
       dropped.forEach(function (t) { if (t.timer) clearTimeout(t.timer); });
     }
     armToast(toast);
     renderToastStack();
-    state.notifications.unshift({ id: ++state.notifSeq, key: key, sym: sym, side: side,
+    state.notifications.unshift({ id: ++state.notifSeq, key: key, sym: sym, side: "BUY", kind: kind,
       method: method, price: price, time: now, read: state.notifPanelOpen });
     if (state.notifications.length > 100) state.notifications = state.notifications.slice(0, 100);
     saveNotifications();
     renderBell();
     if (state.notifPanelOpen) renderNotifPanel();
   }
-  if (state.alertsOn && !dupe) {
+  if (state.alertsOn && !dupe && kind === "confirmed") {
     try {
       var ctx = new (window.AudioContext || window.webkitAudioContext)();
       var o = ctx.createOscillator(), g = ctx.createGain();
@@ -914,7 +959,7 @@ function notifySignal(sym, side, method, price) {
       o.start(); o.stop(ctx.currentTime + 0.25);
     } catch (e) {}
     if (window.Notification && Notification.permission === "granted") {
-      try { new Notification(BRAND + ": " + base(sym) + " " + side, { body: method + " confirmed at " + fmtPrice(price), tag: key }); } catch (e) {}
+      try { new Notification(BRAND + ": " + base(sym) + " BUY", { body: method + " confirmed at " + fmtPrice(price), tag: key }); } catch (e) {}
     }
   }
 }
@@ -946,17 +991,18 @@ function bars(row) {
   return out + "</span>";
 }
 function stageLabel(row) {
-  if (row.stage === "confirmed") return row.side;
-  if (row.side === "SELL") return "SELL FORMING";
-  return row.stage === "ready" ? "READY" : "WATCHING";
+  if (row.stage === "confirmed") return "BUY";
+  if (row.stage === "ready") return "BUY FORMING";
+  if (row.stage === "watching") return "WATCHING";
+  return "NO BUY";
 }
 function coinRow(row, methodId) {
   var checks = row.checks.map(function (c) {
     return "<div class='check" + (c.ok ? " ok" : "") + "'><span class='tick' aria-hidden='true'>" + (c.ok ? "✓" : "·") + "</span><div>" + esc(c.label) + "<small>" + esc(c.detail) + "</small></div></div>";
   }).join("");
   var lab = stageLabel(row);
-  var labCls = row.stage === "confirmed" ? (row.side === "BUY" ? "stage-buy" : "stage-sell")
-    : row.side === "SELL" ? "stage-sell" : row.stage === "ready" ? "stage-ready" : "stage-watch";
+  var labCls = row.stage === "confirmed" ? "stage-buy"
+    : row.stage === "ready" ? "stage-ready" : row.stage === "watching" ? "stage-watch" : "stage-none";
   return "<article class='coin-row'><button class='coin-head' type='button' aria-expanded='false' data-expand data-sym='" + row.sym + "'>" +
     "<span class='coin-ico'>" + esc(base(row.sym).slice(0, 4)) + "</span>" +
     "<span class='coin-main'><b>" + esc(base(row.sym)) + "<span class='coin-pair'>/USDT</span></b>" +
@@ -1047,7 +1093,7 @@ function viewOverview() {
   var latest = state.signals.slice(0, 8).map(function (sg) {
     var cur = (state.tickers.get(sg.sym) || {}).price || sg.price;
     return "<tr><td><a href='#coin/" + sg.sym + "'><b>" + esc(base(sg.sym)) + "/USDT</b></a></td>" +
-      "<td><span class='badge " + (sg.side === "BUY" ? "badge-buy" : "badge-sell") + "'>" + sg.side + "</span></td>" +
+      "<td><span class='badge badge-buy'>BUY</span></td>" +
       "<td>" + esc(sg.method) + "</td><td>" + ago(sg.time) + "</td><td class='num'>" + fmtPrice(sg.price) + "</td>" +
       "<td class='num " + (cur >= sg.price ? "pos" : "neg") + "'>" + pct(cur, sg.price) + "</td></tr>";
   }).join("");
@@ -1073,10 +1119,10 @@ function viewOverview() {
     "<section class='panel' style='margin-top:18px'><h2>Latest confirmed signals</h2>" +
     (latest ? "<div class='table-wrap'><table><thead><tr><th>Coin</th><th>Side</th><th>Method</th><th>When</th><th class='num'>Signal price</th><th class='num'>Since</th></tr></thead><tbody>" + latest + "</tbody></table></div>"
             : "<div class='empty'>No confirmed signal yet in this session. New confirmed coins will appear here and pop up on screen.</div>") +
-    "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>Compact stacked popups on screen, and every signal collects in the bell notifications (newest on top). Sound and desktop notification only if you turn alerts on inside the bell panel. No Telegram alerts.</p></section>";
+    "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>Spot BUY signals only \u2014 in spot you buy first and exit after profit, so there are no futures-style short signals. EARLY \u201cBUY forming\u201d alerts warn one tick before confirmation; confirmed BUY alerts fire on the live candle, without waiting for it to close. Compact stacked popups on screen, and every alert collects in the bell notifications (newest on top). Sound and desktop notification only if you turn alerts on inside the bell panel. No Telegram alerts.</p></section>";
 }
 function viewScanners() {
-  return "<h1 class='page-title'>Scanners</h1><p class='lead'>Each scanner checks coins live as Binance streams update. Coins that pass every rule are confirmed; coins that are close show up as ready or watching, so you can prepare.</p>" +
+  return "<h1 class='page-title'>Scanners</h1><p class='lead'>Spot BUY scanners only. Each scanner checks coins live on the forming candle as Binance streams update \u2014 no waiting for candle close. Coins that pass every rule are confirmed BUY; coins one tick away show as BUY forming, so you can prepare early.</p>" +
     scopeButtons("scan", state.scanScope, state.universe.size, halalCount()) +
     "<div class='grid scanners-grid'>" + METHODS.map(methodCard).join("") + "</div>" +
     "<p class='muted small' style='margin-top:14px'>Checked " + ago(state.lastCheck) + " · " + state.universe.size + " Binance USDT coins tracked · " + halalCount() + " halal-screened · deep checklist on " + state.deepCount + " coins (top 180 by volume + all halal). Screening research, not a fatwa.</p>";
@@ -1092,7 +1138,7 @@ function viewMethod(id) {
   else if (state.methodSort === "price") rows.sort(function (a, b) { return b.price - a.price; });
   var tabs = ["confirmed", "ready", "watching"].map(function (t) {
     return "<button type='button' class='tab" + (state.methodTab === t ? " active" : "") + "' data-tab='" + t + "'>" +
-      t.charAt(0).toUpperCase() + t.slice(1) + " <span class='tab-count'>" + c[t] + "</span></button>";
+      (t === "ready" ? "Buy forming" : t.charAt(0).toUpperCase() + t.slice(1)) + " <span class='tab-count'>" + c[t] + "</span></button>";
   }).join("");
   var coinScope = state.scanScope === "halal" ? halalCount() : (id === "gainers" ? state.universe.size : state.deepCount);
   return "<div class='page-head'><h1 class='page-title'>" + esc(m.name) +
@@ -1139,7 +1185,7 @@ function viewPulse() {
     "<section class='panel'><h2>Monitoring — ready coins</h2><p class='muted small'>One checklist tick missing. A confirmed signal can come any time.</p>" +
     (monitoring.length ? "<div class='rows'>" + monitoring.slice(0, 20).map(function (x) {
         return "<div class='coin-row'><div class='coin-head'><span class='coin-ico'>" + esc(base(x.row.sym).slice(0, 4)) + "</span>" +
-          "<span class='coin-main'><b><a href='#method/" + x.method.id + "'>" + esc(base(x.row.sym)) + "/USDT</a> <span class='badge " + (x.row.side === "BUY" ? "badge-buy" : "badge-sell") + "'>" + x.row.side + "</span></b><span>" + esc(x.method.name) + " · " + esc(x.row.summary) + "</span></span>" +
+          "<span class='coin-main'><b><a href='#method/" + x.method.id + "'>" + esc(base(x.row.sym)) + "/USDT</a> <span class='badge badge-early'>BUY FORMING</span></b><span>" + esc(x.method.name) + " \u00b7 " + esc(x.row.summary) + "</span></span>" +
           "<span class='pill pill-red'>Monitoring</span></div></div>";
       }).join("") + "</div>"
       : "<div class='empty'>No ready coins right now.</div>") + "</section>";
@@ -1205,10 +1251,10 @@ function viewCoin(sym, methodId) {
         ok: res.checks.filter(function (c) { return c.ok; }).length, total: res.checks.length,
         price: t.price, change: t.change, quoteVol: t.quoteVol, since: Date.now() };
     }
-    return "<h3 style='margin-top:14px'>" + esc(m.name) + " <span class='muted small'>(" + esc(m.tf) + ") — " + row.stage + "</span></h3>" + coinRow(row, m.id);
+    return "<h3 style='margin-top:14px'>" + esc(m.name) + " <span class='muted small'>(" + esc(m.tf) + ") \u2014 " + stageLabel(row) + "</span></h3>" + coinRow(row, m.id);
   }).join("");
   var history = state.signals.filter(function (s) { return s.sym === sym; }).map(function (s) {
-    return "<tr><td>" + esc(s.method) + "</td><td><span class='badge " + (s.side === "BUY" ? "badge-buy" : "badge-sell") + "'>" + s.side + "</span></td><td>" + ago(s.time) + "</td><td class='num'>" + fmtPrice(s.price) + "</td></tr>";
+    return "<tr><td>" + esc(s.method) + "</td><td><span class='badge badge-buy'>BUY</span></td><td>" + ago(s.time) + "</td><td class='num'>" + fmtPrice(s.price) + "</td></tr>";
   }).join("");
   return "<p><a href='#scanners' class='muted'>← Scanners</a></p>" +
     "<h1>" + esc(base(sym)) + "/USDT</h1>" +
@@ -1621,6 +1667,7 @@ function bindRisk() {
 function paintLive() {
   if (typeof document === "undefined") return;
   if (state.wsOn && state.lastWs && Date.now() - state.lastWs > 20000 && ws) { try { ws.close(); } catch (e) {} }
+  if (state.ws2On && state.lastWs2 && Date.now() - state.lastWs2 > 45000 && ws2) { try { ws2.close(); } catch (e) {} }
   var ls = liveState();
   var dot = document.getElementById("live-dot"), txt = document.getElementById("live-text");
   if (dot) dot.className = "dot" + (ls.cls ? " " + ls.cls : "");
@@ -1761,8 +1808,9 @@ function boot() {
     var list = document.getElementById("coin-list");
     list.innerHTML = rankedSymbols().map(function (s2) { return "<option value='" + base(s2) + "'>"; }).join("");
     connectWs();
+    connectWs2();
     runScan();
-    setInterval(runScan, 5000); /* safety full recheck; live streams recheck within ~200ms */
+    setInterval(runScan, 5000); /* safety full recheck; live streams recheck within ~75ms */
     setInterval(paintLive, 1000);
     setInterval(function () {
       updateChartCountdown();
@@ -1799,7 +1847,8 @@ function boot() {
       startLive();
     });
   }
-  window.__alphaLive = { onKlineEvent: onKlineEvent, scheduleScan: scheduleScan, runScanDirty: runScanDirty, liveChartTick: liveChartTick, patchLiveCandle: patchLiveCandle, syncChartStream: syncChartStream, notifySignal: notifySignal, dismissToast: dismissToast, clearToasts: clearToasts, armToast: armToast, openNotifications: openNotifications, closeNotifications: closeNotifications, clearNotifications: clearNotifications, loadNotifications: loadNotifications };
+  window.__alphaLive = { onKlineEvent: onKlineEvent, scheduleScan: scheduleScan, runScanDirty: runScanDirty, maybeSignal: maybeSignal,
+    streamPlan: function () { return { main: klineStreams(["15m", "1h"]), second: klineStreams(["30m", "4h"]) }; }, liveChartTick: liveChartTick, patchLiveCandle: patchLiveCandle, syncChartStream: syncChartStream, notifySignal: notifySignal, dismissToast: dismissToast, clearToasts: clearToasts, armToast: armToast, openNotifications: openNotifications, closeNotifications: closeNotifications, clearNotifications: clearNotifications, loadNotifications: loadNotifications };
   var snap = loadSnapshot();
   if (snap && applyBootstrap(snap)) startLive(); /* instant paint from last visit */
   fetchBootstrap().then(function (p) {
