@@ -176,10 +176,10 @@ var METHODS = [
   { id: "ob", name: "Order Block", tf: "1H + 15M + 4H", tfs: ["1h", "15m", "4h"] },
   { id: "rsi-recovery", name: "RSI Recovery", tf: "4H + 1H", tfs: ["4h", "1h"] },
   { id: "price-action", name: "Price Action", tf: "4H + 1H", tfs: ["4h", "1h"] },
-  { id: "hidden", name: "Hidden Bullish", tf: "1H", tfs: ["1h"] },
-  { id: "fvg", name: "FVG Strategy", tf: "1H", tfs: ["1h"] },
-  { id: "gainers", name: "Binance Top Gainers", tf: "24H + 1H", tfs: ["1h"] },
-  { id: "ict", name: "ICT Method", tf: "4H + 1H + 15M", tfs: ["4h", "1h", "15m"] }
+  { id: "hidden", name: "Hidden Bullish", tf: "1H", tfs: ["1h"], badge: "Pro" },
+  { id: "fvg", name: "FVG Strategy", tf: "1H, 15M, 4H", tfs: ["1h", "15m", "4h"] },
+  { id: "gainers", name: "Binance Top Gainers", tf: "1D", tfs: ["1h", "1d"], badge: "Premium" },
+  { id: "ict", name: "ICT Method", tf: "4H + 1H + 15M", tfs: ["4h", "1h", "15m"], badge: "Premium" }
 ];
 function evalMethod(id, d) {
   var c1h = d.candles["1h"] || [], r1 = rsiOf(c1h), price = d.price;
@@ -280,12 +280,14 @@ function evalMethod(id, d) {
     ]};
   }
   if (id === "gainers") {
-    return { side: "BUY", summary: "24h " + fmtPct(d.change) + ", rank #" + (d.rank || "—"), checks: [
-      chk("In top gainers (rank 50 or better)", d.rank && d.rank <= 50, "24h gain rank #" + (d.rank || "—") + " of " + (d.universe || "—")),
-      chk("Pumping between 10% and 40%", d.change >= 10 && d.change <= 40, "24h change " + fmtPct(d.change)),
+    var histDays = (d.candles["1d"] || []).length;
+    return { side: "BUY", summary: "#" + (d.rank || "—") + " gainer, " + fmtPct(d.change) + " today", checks: [
+      chk("Top 7 Binance gainer", d.rank && d.rank <= 7, "#" + (d.rank || "—") + " on the gainers list"),
+      chk("Pump 10–40%", d.change >= 10 && d.change <= 40, fmtPct(d.change) + " in 24h"),
       chk("Strong 24h volume", d.quoteVol >= 1000000, "24h volume $" + fmtVol(d.quoteVol)),
-      chk("Price above 24h open", d.open > 0 && price > d.open, "Open " + fmtPrice(d.open) + ", now " + fmtPrice(price)),
-      chk("RSI not extreme (below 80)", r1.now === null || r1.now < 80, "1H RSI " + fix1(r1.now))
+      chk("Not newly listed", histDays >= 180, histDays ? histDays + "+ days of history loaded" : "Daily history still loading"),
+      chk("RSI not extreme (below 80)", r1.now === null || r1.now < 80, "1H RSI " + fix1(r1.now)),
+      chk("Price above 24h open", d.open > 0 && price > d.open, "Open " + fmtPrice(d.open) + ", now " + fmtPrice(price))
     ]};
   }
   if (id === "ict") {
@@ -324,7 +326,7 @@ var state = {
   universe: new Set(), tickers: new Map(), candles: new Map(),
   results: {}, signals: [], seenConfirmed: new Set(), stageSince: new Map(),
   lastCheck: 0, lastData: 0, wsOn: false, booted: false, initialScanDone: false,
-  heatZone: "all", methodTab: "confirmed", methodFilter: "", methodSort: "stage",
+  heatZone: "all", heatShowAll: false, methodTab: "confirmed", methodFilter: "", methodSort: "stage",
   alertsOn: false, candleQueue: [], candleBusy: 0, deepCount: 0
 };
 var STABLE = { USDC: 1, FDUSD: 1, TUSD: 1, DAI: 1, BUSD: 1, USDP: 1, EUR: 1, GBP: 1, AUD: 1, BRL: 1, TRY: 1, JPY: 1, AEUR: 1, EURI: 1, XUSD: 1, USD1: 1, RLUSD: 1, USDE: 1, PYUSD: 1 };
@@ -528,39 +530,56 @@ function bars(row) {
   for (var i = 0; i < row.total; i++) out += "<i class='" + (i < row.ok ? cls : "") + "'></i>";
   return out + "</span>";
 }
+function stageLabel(row) {
+  if (row.stage === "confirmed") return row.side;
+  if (row.side === "SELL") return "SELL FORMING";
+  return row.stage === "ready" ? "READY" : "WATCHING";
+}
 function coinRow(row, methodId) {
   var checks = row.checks.map(function (c) {
     return "<div class='check" + (c.ok ? " ok" : "") + "'><span class='tick' aria-hidden='true'>" + (c.ok ? "✓" : "·") + "</span><div>" + esc(c.label) + "<small>" + esc(c.detail) + "</small></div></div>";
   }).join("");
+  var lab = stageLabel(row);
+  var labCls = row.stage === "confirmed" ? (row.side === "BUY" ? "stage-buy" : "stage-sell")
+    : row.side === "SELL" ? "stage-sell" : row.stage === "ready" ? "stage-ready" : "stage-watch";
   return "<article class='coin-row'><button class='coin-head' type='button' aria-expanded='false' data-expand>" +
     "<span class='coin-ico'>" + esc(base(row.sym).slice(0, 4)) + "</span>" +
-    "<span class='coin-main'><b>" + esc(base(row.sym)) + "/USDT <span class='badge " + (row.side === "BUY" ? "badge-buy" : "badge-sell") + "'>" + row.side + "</span></b>" +
+    "<span class='coin-main'><b>" + esc(base(row.sym)) + "<span class='coin-pair'>/USDT</span></b>" +
     "<span>" + esc(row.summary) + "</span></span>" +
-    bars(row) +
-    "<span class='coin-nums'><b>" + fmtPrice(row.price) + "</b><span class='" + (row.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(row.change) + " 24h</span></span>" +
-    "</button><div class='checklist' hidden>" + checks +
-    "<p class='muted small'>In this stage since " + ago(row.since) + ". 24h volume $" + fmtVol(row.quoteVol) + ". Signals only — not financial advice.</p>" +
-    "<a class='btn btn-primary' href='#coin/" + row.sym + (methodId ? "?method=" + methodId : "") + "'>Open chart and details</a></div></article>";
+    "<span class='coin-nums'><b>" + fmtPrice(row.price) + "</b><span class='" + (row.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(row.change) + "</span></span>" +
+    "<span class='coin-stage'><span class='stage-lab " + labCls + "'>● " + lab + "</span><span class='stage-ago'>" + ago(row.since) + "</span></span>" +
+    "<span class='coin-bars'>" + bars(row) + "<span class='bars-frac'>" + row.ok + "/" + row.total + "</span></span>" +
+    "<span class='coin-chev' aria-hidden='true'>›</span>" +
+    "</button><div class='checklist' hidden><div class='check-grid'>" + checks + "</div>" +
+    "<div class='check-foot'><a class='btn btn-outline' href='#coin/" + row.sym + (methodId ? "?method=" + methodId : "") + "'>Open chart and details</a>" +
+    "<span class='muted small'>In this stage since " + ago(row.since) + ". 24h volume $" + fmtVol(row.quoteVol) + ".</span></div></div></article>";
 }
 function methodCard(m) {
   var c = counts(m.id);
-  var rows = (state.results[m.id] || []).filter(function (r) { return r.stage === "confirmed"; }).slice(0, 4);
-  var chips = rows.length ? "<div class='pill-row'>" + rows.map(function (r) { return "<span class='pill pill-green'>" + esc(base(r.sym)) + " " + r.side + "</span>"; }).join("") + "</div>" : "";
-  return "<a class='card' href='#method/" + m.id + "'><h3>" + esc(m.name) + "</h3>" +
+  return "<a class='card method-card' href='#method/" + m.id + "'><div class='method-card-head'><h3>" + esc(m.name) + "</h3>" +
+    (m.badge ? "<span class='plan-badge'>" + m.badge + "</span>" : "") + "</div>" +
     "<p class='muted small'>Timeframes: " + esc(m.tf) + "</p>" +
-    "<div class='pill-row'><span class='pill pill-green'>" + c.confirmed + " confirmed</span>" +
-    "<span class='pill pill-amber'>" + c.ready + " ready</span>" +
-    "<span class='pill pill-blue'>" + c.watching + " watching</span></div>" + chips +
-    "<p class='muted small' style='margin-top:10px'>Checked " + ago(state.lastCheck) + "</p></a>";
+    "<div class='pill-row'><span class='pill pill-green'>● " + c.confirmed + " confirmed</span>" +
+    "<span class='pill pill-amber'>● " + c.ready + " ready</span>" +
+    "<span class='pill pill-blue'>● " + c.watching + " watching</span></div></a>";
+}
+function zoneCard(m) {
+  var c = counts(m.id);
+  return "<a class='card zone-card' href='#method/" + m.id + "'><h3>" + esc(m.name) + "</h3>" +
+    "<div class='zone-nums'>" +
+    "<span><b class='pos'>" + c.confirmed + "</b><small>confirmed</small></span>" +
+    "<span><b class='zone-ready'>" + c.ready + "</b><small>ready</small></span>" +
+    "<span><b>" + c.watching + "</b><small>watching</small></span></div></a>";
 }
 var ZONES = [
   { id: "all", label: "All coins", test: function () { return true; } },
-  { id: "z0", label: "Extreme oversold 0–20", test: function (r) { return r < 20; } },
-  { id: "z1", label: "Oversold 20–30", test: function (r) { return r >= 20 && r < 30; } },
-  { id: "z2", label: "30–40", test: function (r) { return r >= 30 && r < 40; } },
-  { id: "z3", label: "Neutral 40–55", test: function (r) { return r >= 40 && r < 55; } },
-  { id: "z4", label: "Strong 55–70", test: function (r) { return r >= 55 && r < 70; } },
-  { id: "z5", label: "Overbought 70–100", test: function (r) { return r >= 70; } }
+  { id: "z0", label: "Extreme oversold", range: "0–20", test: function (r) { return r < 20; } },
+  { id: "z1", label: "Oversold (Price Action)", range: "20–30", test: function (r) { return r >= 20 && r < 30; } },
+  { id: "z2", label: "Hidden Bullish zone", range: "30–40", test: function (r) { return r >= 30 && r < 40; } },
+  { id: "z3", label: "Neutral", range: "40–50", test: function (r) { return r >= 40 && r < 50; } },
+  { id: "z4", label: "V1 zone", range: "50–60", test: function (r) { return r >= 50 && r < 60; } },
+  { id: "z5", label: "Strong", range: "60–70", test: function (r) { return r >= 60 && r < 70; } },
+  { id: "z6", label: "Overbought", range: "70+", test: function (r) { return r >= 70; } }
 ];
 function heatTiles() {
   var ranked = rankedSymbols().slice(0, 300);
@@ -578,48 +597,65 @@ function viewOverview() {
   var all = Array.from(state.tickers.values());
   var up = all.filter(function (t) { return t.change > 0; }).length;
   var down = all.length - up;
-  var mood = up >= down ? "Buyers are in control today" : "Sellers are in control today";
+  var upPct = all.length ? up / all.length * 100 : 50;
+  var mood = upPct >= 55 ? "Buyers are in control today" : upPct <= 45 ? "Sellers are in control today" : "The market is split today";
+  var hour = new Date().getHours();
+  var greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   var btc = state.tickers.get("BTCUSDT") || {}, eth = state.tickers.get("ETHUSDT") || {};
-  var heat = heatTiles();
+  var heat = heatTiles().sort(function (a, b) { return a.rsi - b.rsi; });
   var zone = ZONES.filter(function (z) { return z.id === state.heatZone; })[0] || ZONES[0];
-  var tiles = heat.filter(function (h) { return zone.test(h.rsi); }).slice(0, 120).map(function (h) {
-    var z = h.rsi < 20 ? "z0" : h.rsi < 30 ? "z1" : h.rsi < 40 ? "z2" : h.rsi < 55 ? "z3" : h.rsi < 70 ? "z4" : "z5";
-    var arrow = h.prev !== null && h.rsi > h.prev ? "↑" : h.prev !== null && h.rsi < h.prev ? "↓" : "→";
-    return "<a class='tile " + z + "' href='#coin/" + h.sym + "'><b>" + esc(base(h.sym)) + "</b><span class='rsi'>" + h.rsi.toFixed(1) + " " + arrow + "</span><br><span class='" + (h.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(h.change) + "</span></a>";
+  var zoneCount = function (z) { return z.id === "all" ? heat.length : heat.filter(function (h) { return z.test(h.rsi); }).length; };
+  var filtered = heat.filter(function (h) { return zone.test(h.rsi); });
+  var shown = state.heatShowAll ? filtered : filtered.slice(0, 54);
+  var tiles = shown.map(function (h) {
+    var z = h.rsi < 20 ? "z0" : h.rsi < 30 ? "z1" : h.rsi < 40 ? "z2" : h.rsi < 50 ? "z3" : h.rsi < 60 ? "z4" : h.rsi < 70 ? "z5" : "z6";
+    var arrow = h.prev !== null && h.rsi > h.prev ? "▲" : h.prev !== null && h.rsi < h.prev ? "▼" : "■";
+    return "<a class='tile " + z + "' href='#coin/" + h.sym + "'><b>" + esc(base(h.sym)) + "</b><span class='rsi'>" + h.rsi.toFixed(1) + " <small>" + arrow + "</small></span><span class='tile-chg " + (h.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(h.change) + "</span></a>";
+  }).join("");
+  var zoneBar = ZONES.slice(1).map(function (z) {
+    var n = zoneCount(z);
+    return "<button type='button' class='zone-seg seg-" + z.id + (state.heatZone === z.id ? " active" : "") + "' data-zone='" + z.id +
+      "' style='flex:" + Math.max(n, heat.length * 0.012) + "' title='" + z.label + " " + z.range + "'>" + n + "</button>";
   }).join("");
   var zoneChips = ZONES.map(function (z) {
-    var n = z.id === "all" ? heat.length : heat.filter(function (h) { return z.test(h.rsi); }).length;
-    return "<button type='button' class='chip" + (state.heatZone === z.id ? " active" : "") + "' data-zone='" + z.id + "'>" + z.label + " · " + n + "</button>";
+    return "<button type='button' class='chip" + (state.heatZone === z.id ? " active" : "") + "' data-zone='" + z.id + "'>" +
+      (z.id === "all" ? "" : "<span class='chip-dot dot-" + z.id + "'></span>") + z.label +
+      (z.range ? " <span class='chip-range'>" + z.range + "</span>" : "") + " <b>" + zoneCount(z) + "</b></button>";
   }).join("");
-  var latest = state.signals.slice(0, 8).map(function (s) {
-    var cur = (state.tickers.get(s.sym) || {}).price || s.price;
-    return "<tr><td><a href='#coin/" + s.sym + "'><b>" + esc(base(s.sym)) + "/USDT</b></a></td>" +
-      "<td><span class='badge " + (s.side === "BUY" ? "badge-buy" : "badge-sell") + "'>" + s.side + "</span></td>" +
-      "<td>" + esc(s.method) + "</td><td>" + ago(s.time) + "</td><td class='num'>" + fmtPrice(s.price) + "</td>" +
-      "<td class='num " + (cur >= s.price ? "pos" : "neg") + "'>" + pct(cur, s.price) + "</td></tr>";
+  var latest = state.signals.slice(0, 8).map(function (sg) {
+    var cur = (state.tickers.get(sg.sym) || {}).price || sg.price;
+    return "<tr><td><a href='#coin/" + sg.sym + "'><b>" + esc(base(sg.sym)) + "/USDT</b></a></td>" +
+      "<td><span class='badge " + (sg.side === "BUY" ? "badge-buy" : "badge-sell") + "'>" + sg.side + "</span></td>" +
+      "<td>" + esc(sg.method) + "</td><td>" + ago(sg.time) + "</td><td class='num'>" + fmtPrice(sg.price) + "</td>" +
+      "<td class='num " + (cur >= sg.price ? "pos" : "neg") + "'>" + pct(cur, sg.price) + "</td></tr>";
   }).join("");
-  return "<h1>" + mood + "</h1>" +
-    "<p class='lead'>" + up + " of " + all.length + " coins are up in the last 24 hours, " + down + " are down.</p>" +
-    "<div class='mood-bar' role='img' aria-label='" + up + " coins up, " + down + " down'><div class='mood-up' style='width:" + (all.length ? up / all.length * 100 : 50) + "%'></div><div class='mood-down' style='flex:1'></div></div>" +
-    "<p class='muted'><span class='dot on' style='display:inline-block;vertical-align:middle'></span> Live, scanning " + state.universe.size + " Binance USDT pairs. Deep checklist on top " + state.deepCount + " by volume. Checked " + ago(state.lastCheck) + ".</p>" +
-    "<div class='grid grid-2'>" +
-      "<a class='card' href='#coin/BTCUSDT'><p class='muted small'>Bitcoin · BTC/USDT</p><div class='big-price'>" + fmtPrice(btc.price) + "</div><span class='" + (btc.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(btc.change) + " today</span></a>" +
-      "<a class='card' href='#coin/ETHUSDT'><p class='muted small'>Ethereum · ETH/USDT</p><div class='big-price'>" + fmtPrice(eth.price) + "</div><span class='" + (eth.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(eth.change) + " today</span></a>" +
-    "</div>" +
-    "<section class='panel' style='margin-top:18px'><h2>RSI heatmap</h2><p class='muted'>1-hour RSI(14) of " + heat.length + " loaded coins, updated " + ago(state.lastCheck) + ". Tap a zone to filter.</p>" +
+  return "<section class='hero'><div class='hero-text'>" +
+    "<p class='greeting'>" + greet + ", Ibrahim</p>" +
+    "<h1 class='hero-title'>" + mood + "</h1>" +
+    "<p class='hero-sub'>" + up + " of " + all.length + " coins are up in the last 24 hours, " + down + " are down.</p>" +
+    "<div class='mood-bar' role='img' aria-label='" + up + " coins up, " + down + " down'><div class='mood-up' style='width:" + upPct + "%'></div><div class='mood-down' style='flex:1'></div></div>" +
+    "<p class='hero-live'><span class='dot on'></span> Live, scanning " + state.universe.size + " coins on Binance</p></div>" +
+    "<div class='hero-prices'>" +
+      "<a class='hero-price' href='#coin/BTCUSDT'><span class='muted small'>Bitcoin</span><div class='big-price'>" + fmtPrice(btc.price) + "</div><span class='" + (btc.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(btc.change) + " today</span></a>" +
+      "<a class='hero-price' href='#coin/ETHUSDT'><span class='muted small'>Ethereum</span><div class='big-price'>" + fmtPrice(eth.price) + "</div><span class='" + (eth.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(eth.change) + " today</span></a>" +
+    "</div></section>" +
+    "<section class='panel heat-panel'><h2>RSI heatmap</h2><p class='muted'>1-hour RSI of " + heat.length + " coins, updated " + ago(state.lastCheck) + ". Tap a zone to filter.</p>" +
+    (heat.length ? "<div class='zone-bar' role='group' aria-label='RSI zones'>" + zoneBar + "</div>" : "") +
     "<div class='chips'>" + zoneChips + "</div>" +
-    (tiles ? "<div class='heat'>" + tiles + "</div>" : "<div class='empty'>RSI candles are still loading. This fills in automatically.</div>") + "</section>" +
-    "<h2>Scanner zones</h2><p class='muted'>Confirmed = all ticks. Ready = one tick missing. Watching = at least half ticked.</p>" +
-    "<div class='grid grid-4'>" + METHODS.map(methodCard).join("") + "</div>" +
+    (tiles ? "<div class='heat'>" + tiles + "</div>" +
+      (filtered.length > shown.length ? "<button type='button' class='show-all' id='heat-show-all'>Show all " + filtered.length + " coins</button>" : "")
+      : "<div class='empty'>RSI candles are still loading. This fills in automatically.</div>") + "</section>" +
+    "<div class='section-head'><h2>Scanner zones</h2><a class='muted' href='#scanners'>All scanners</a></div>" +
+    "<div class='grid zone-grid'>" + METHODS.slice(0, 4).map(zoneCard).join("") + "</div>" +
     "<section class='panel' style='margin-top:18px'><h2>Latest confirmed signals</h2>" +
     (latest ? "<div class='table-wrap'><table><thead><tr><th>Coin</th><th>Side</th><th>Method</th><th>When</th><th class='num'>Signal price</th><th class='num'>Since</th></tr></thead><tbody>" + latest + "</tbody></table></div>"
             : "<div class='empty'>No confirmed signal yet in this session. New confirmed coins will appear here and pop up on screen.</div>") +
     "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>In-app popup always. Sound and desktop notification only if you turn alerts on with the bell button above. No Telegram alerts.</p></section>";
 }
 function viewScanners() {
-  return "<h1>Scanners</h1><p class='lead'>All 8 methods, live. Tap a method to see confirmed, ready and watching coins with their full checklist.</p>" +
-    "<p class='muted'>Checked " + ago(state.lastCheck) + " · " + state.universe.size + " USDT pairs tracked · deep checklist on top " + state.deepCount + " by volume.</p>" +
-    "<div class='grid grid-3'>" + METHODS.map(methodCard).join("") + "</div>";
+  return "<h1 class='page-title'>Scanners</h1><p class='lead'>Each scanner checks every tracked coin every few seconds. Coins that pass every rule are confirmed; coins that are close show up as ready or watching, so you can prepare.</p>" +
+    "<div class='grid scanners-grid'>" + METHODS.map(methodCard).join("") + "</div>" +
+    "<p class='muted small' style='margin-top:14px'>Checked " + ago(state.lastCheck) + " · " + state.universe.size + " USDT pairs tracked · deep checklist on top " + state.deepCount + " by volume.</p>";
 }
 function viewMethod(id) {
   var m = METHODS.filter(function (x) { return x.id === id; })[0];
@@ -632,20 +668,24 @@ function viewMethod(id) {
   else if (state.methodSort === "price") rows.sort(function (a, b) { return b.price - a.price; });
   var tabs = ["confirmed", "ready", "watching"].map(function (t) {
     return "<button type='button' class='tab" + (state.methodTab === t ? " active" : "") + "' data-tab='" + t + "'>" +
-      t.charAt(0).toUpperCase() + t.slice(1) + " " + c[t] + "</button>";
+      t.charAt(0).toUpperCase() + t.slice(1) + " <span class='tab-count'>" + c[t] + "</span></button>";
   }).join("");
-  return "<p><a href='#scanners' class='muted'>← All scanners</a></p><h1>" + esc(m.name) + "</h1>" +
-    "<p class='muted'>Timeframes: " + esc(m.tf) + " · Checked " + ago(state.lastCheck) + " · " + state.deepCount + " coins deep-checked on " + esc(m.tf) + "</p>" +
+  var coinScope = id === "gainers" ? state.universe.size : state.deepCount;
+  return "<div class='page-head'><h1 class='page-title'>" + esc(m.name) +
+    (m.badge ? " <span class='plan-badge plan-badge-lg'>" + m.badge + "</span>" : "") + "</h1>" +
+    "<p class='page-meta'>Checked " + ago(state.lastCheck) + "<br>" + coinScope + " coins on " + esc(m.tf) + "</p></div>" +
+    "<section class='panel method-panel'><div class='method-tools'>" +
     "<div class='tabs' role='tablist'>" + tabs + "</div>" +
-    "<div class='controls'><label>Filter coins<input id='method-filter' type='search' placeholder='e.g. BTC' value='" + esc(state.methodFilter) + "'></label>" +
-    "<label>Sort by<select id='method-sort'>" +
+    "<div class='method-filter-wrap'><select id='method-sort' aria-label='Sort by'>" +
       "<option value='stage'" + (state.methodSort === "stage" ? " selected" : "") + ">Checklist ticks</option>" +
       "<option value='change'" + (state.methodSort === "change" ? " selected" : "") + ">24h change</option>" +
       "<option value='volume'" + (state.methodSort === "volume" ? " selected" : "") + ">24h volume</option>" +
-      "<option value='price'" + (state.methodSort === "price" ? " selected" : "") + ">Price</option></select></label></div>" +
+      "<option value='price'" + (state.methodSort === "price" ? " selected" : "") + ">Price</option></select>" +
+    "<input id='method-filter' type='search' placeholder='Filter coins' aria-label='Filter coins' value='" + esc(state.methodFilter) + "'></div></div>" +
     (rows.length ? "<div class='rows'>" + rows.slice(0, 80).map(function (r) { return coinRow(r, id); }).join("") + "</div>" +
       (rows.length > 80 ? "<p class='muted small'>Showing first 80 of " + rows.length + ". Use filter to narrow down.</p>" : "")
-      : "<div class='empty'>No " + state.methodTab + " coins in " + esc(m.name) + " right now. The scanner re-checks every 5 seconds.</div>");
+      : "<div class='empty'>No " + state.methodTab + " coins in " + esc(m.name) + " right now. The scanner re-checks every 5 seconds.</div>") +
+    "</section>";
 }
 
 function viewPulse() {
@@ -663,7 +703,7 @@ function viewPulse() {
         "<td>" + (h.rsi >= 70 || h.rsi <= 30 ? "<span class='pill pill-red'>Monitoring</span>" : "") + "</td></tr>";
     }).join("");
   }
-  return "<h1>Pulse</h1><p class='lead'>Market pulse: RSI extremes, top movers, and coins one tick away from a signal.</p>" +
+  return "<h1 class='page-title'>Market pulse</h1><p class='lead'>Market pulse: RSI extremes, top movers, and coins one tick away from a signal.</p>" +
     "<div class='grid grid-2'>" +
     "<section class='panel'><h2>Highest RSI (1H)</h2><div class='table-wrap'><table><thead><tr><th>Coin</th><th class='num'>RSI</th><th class='num'>24h</th><th></th></tr></thead><tbody>" + heatRows(heat.slice(0, 12)) + "</tbody></table></div></section>" +
     "<section class='panel'><h2>Lowest RSI (1H)</h2><div class='table-wrap'><table><thead><tr><th>Coin</th><th class='num'>RSI</th><th class='num'>24h</th><th></th></tr></thead><tbody>" + heatRows(heat.slice(-12).reverse()) + "</tbody></table></div></section>" +
@@ -680,7 +720,7 @@ function viewPulse() {
       : "<div class='empty'>No ready coins right now.</div>") + "</section>";
 }
 function viewRisk() {
-  return "<h1>Risk</h1><p class='lead'>Simple position-size calculator. Signals are not financial advice — you decide your own risk.</p>" +
+  return "<h1 class='page-title'>Risk watch</h1><p class='lead'>Simple position-size calculator. Signals are not financial advice — you decide your own risk.</p>" +
     "<section class='panel'><h2>Position size calculator</h2>" +
     "<div class='controls'>" +
     "<label>Capital (USDT)<input id='risk-capital' type='number' min='0' step='any' value='1000'></label>" +
@@ -706,7 +746,7 @@ function viewPricing() {
   var p = CFG.pricing || {};
   var plans = [p.monthly, p.threeMonth, p.sixMonth].filter(Boolean);
   var includes = (p.includes || []).map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("");
-  return "<h1>Pricing</h1><p class='lead'>Same plans for everyone: full access to every scanner, RSI heatmap with all zones, live Binance market data.</p>" +
+  return "<h1 class='page-title'>Pricing</h1><p class='lead'>Same plans for everyone: full access to every scanner, RSI heatmap with all zones, live Binance market data.</p>" +
     "<div class='grid grid-3'>" + plans.map(function (plan) {
       return "<section class='card price-card" + (plan.popular ? " popular" : "") + "'>" +
         (plan.popular ? "<span class='price-tag'>Popular</span>" : "") +
@@ -807,7 +847,10 @@ function render(force) {
   if (!force && typing && key === lastRouteKey) { paintLive(); return; }
   lastRouteKey = key;
   document.querySelectorAll("[data-nav]").forEach(function (a) {
-    a.classList.toggle("active", a.getAttribute("data-nav") === r.name || (r.name === "method" && a.getAttribute("data-nav") === "scanners") || (r.name === "coin" && a.getAttribute("data-nav") === "scanners"));
+    a.classList.toggle("active", a.getAttribute("data-nav") === r.name || (r.name === "coin" && a.getAttribute("data-nav") === "scanners"));
+  });
+  document.querySelectorAll("[data-side]").forEach(function (a) {
+    a.classList.toggle("active", r.name === "method" && a.getAttribute("data-side") === r.arg);
   });
   if (r.name === "scanners") view.innerHTML = viewScanners();
   else if (r.name === "method") view.innerHTML = viewMethod(r.arg);
@@ -829,8 +872,10 @@ function bindView(r) {
     });
   });
   document.querySelectorAll("[data-zone]").forEach(function (b) {
-    b.addEventListener("click", function () { state.heatZone = b.getAttribute("data-zone"); render(true); });
+    b.addEventListener("click", function () { state.heatZone = b.getAttribute("data-zone"); state.heatShowAll = false; render(true); });
   });
+  var showAll = document.getElementById("heat-show-all");
+  if (showAll) showAll.addEventListener("click", function () { state.heatShowAll = true; render(true); });
   document.querySelectorAll("[data-tab]").forEach(function (b) {
     b.addEventListener("click", function () { state.methodTab = b.getAttribute("data-tab"); render(true); });
   });
@@ -872,9 +917,11 @@ function paintLive() {
   var dot = document.getElementById("live-dot"), txt = document.getElementById("live-text");
   var stale = Date.now() - state.lastData > 20000 && state.booted;
   if (dot) dot.classList.toggle("on", state.wsOn && !stale);
-  if (txt) txt.textContent = stale ? "Data stale" : state.wsOn ? "Live" : "Reconnecting";
-  var note = document.getElementById("scan-note");
-  if (note) note.textContent = state.universe.size + " pairs · checked " + ago(state.lastCheck);
+  if (txt) txt.textContent = stale ? "Data stale" : state.wsOn ? "Live market data" : "Reconnecting";
+  METHODS.forEach(function (m) {
+    var el = document.getElementById("side-count-" + m.id);
+    if (el) { var c = counts(m.id); el.textContent = c.confirmed + c.ready; }
+  });
   var banner = document.getElementById("banner");
   if (banner) {
     if (stale) { banner.hidden = false; banner.className = "banner warn"; banner.textContent = "Live data is delayed. Signals below may be old — last data " + ago(state.lastData) + "."; }
@@ -899,17 +946,19 @@ function boot() {
     if (state.universe.has(sym)) { location.hash = "#coin/" + sym; search.value = ""; }
   });
   window.addEventListener("hashchange", function () { render(true); window.scrollTo(0, 0); });
+  document.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); search.focus(); search.select(); }
+  });
   loadUniverse().then(function () {
     state.booted = true;
     var list = document.getElementById("coin-list");
     list.innerHTML = rankedSymbols().slice(0, 400).map(function (s) { return "<option value='" + base(s) + "'>"; }).join("");
     connectWs();
     var ranked = rankedSymbols();
-    queueCandles(ranked.slice(0, 170), ["1h"], 220);
+    queueCandles(ranked.slice(0, 300), ["1h"], 220);
     queueCandles(ranked.slice(0, 170), ["30m", "15m"], 120);
     queueCandles(ranked.slice(0, 170), ["4h"], 160);
     queueCandles(ranked.slice(0, 170), ["1d"], 220);
-    queueCandles(ranked.slice(170, 300), ["1h"], 220);
     runScan();
     setInterval(runScan, 5000);
     setInterval(paintLive, 1000);

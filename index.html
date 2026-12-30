@@ -12,31 +12,48 @@
 <body>
 <a class="skip" href="#view">Skip to scanner</a>
 <div id="banner" class="banner" role="status" aria-live="polite" hidden></div>
+<div class="layout">
+<aside class="sidebar" aria-label="Sidebar">
+  <a class="brand side-brand" href="#overview" aria-label="Alpha-X-trader-s- home">
+    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 L12 5 L19 19 M8.5 14 H15.5"/></svg></span>
+    <span class="brand-name">Alpha-X-trader-s-</span>
+  </a>
+  <nav class="side-nav" aria-label="Main">
+    <a href="#overview" data-nav="overview"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>Overview</span></a>
+    <a href="#scanners" data-nav="scanners"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20 L16.5 16.5"/></svg><span>Scanners</span></a>
+      <a href="#method/v1" data-side="v1"><span>V1 Scalping</span><span class="side-count" id="side-count-v1">0</span></a>
+      <a href="#method/ob" data-side="ob"><span>Order Block</span><span class="side-count" id="side-count-ob">0</span></a>
+      <a href="#method/rsi-recovery" data-side="rsi-recovery"><span>RSI Recovery</span><span class="side-count" id="side-count-rsi-recovery">0</span></a>
+      <a href="#method/price-action" data-side="price-action"><span>Price Action</span><span class="side-count" id="side-count-price-action">0</span></a>
+      <a href="#method/hidden" data-side="hidden"><span>Hidden Bullish</span><span class="side-count" id="side-count-hidden">0</span></a>
+      <a href="#method/fvg" data-side="fvg"><span>FVG Strategy</span><span class="side-count" id="side-count-fvg">0</span></a>
+    <p class="side-label">Premium scanners</p>
+      <a href="#method/gainers" data-side="gainers"><span>Binance Top Gainers</span><span class="side-count" id="side-count-gainers">0</span></a>
+      <a href="#method/ict" data-side="ict"><span>ICT Method</span><span class="side-count" id="side-count-ict">0</span></a>
+    <a href="#pulse" data-nav="pulse"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></svg><span>Market pulse</span></a>
+    <a href="#risk" data-nav="risk"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 L20 6v6c0 4.5-3.4 7.7-8 9-4.6-1.3-8-4.5-8-9V6z"/></svg><span>Risk watch</span></a>
+    <a href="#pricing" data-nav="pricing"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16v12H4z"/><path d="M4 7l2-3h12l2 3 M16 13h.01"/></svg><span>Pricing</span></a>
+  </nav>
+</aside>
+<div class="main-col">
 <header class="topbar">
-  <a class="brand" href="#overview" aria-label="Alpha-X-trader-s- home">
+  <a class="brand top-brand" href="#overview" aria-label="Alpha-X-trader-s- home">
     <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 L12 5 L19 19 M8.5 14 H15.5"/></svg></span>
     <span class="brand-name">Alpha-X-trader-s-</span>
   </a>
   <div class="searchbox">
     <svg class="search-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20 L16.5 16.5"/></svg>
     <input id="global-search" type="search" placeholder="Find a coin" autocomplete="off" aria-label="Find a coin" list="coin-list">
+    <kbd class="search-kbd" aria-hidden="true">Ctrl K</kbd>
     <datalist id="coin-list"></datalist>
   </div>
   <div class="top-actions">
-    <span class="live-pill" id="live-pill" title="Live price connection"><span class="dot" id="live-dot"></span><span id="live-text">Connecting</span></span>
+    <span class="live-pill" id="live-pill" title="Live price connection"><span class="dot" id="live-dot"></span><span id="live-text">Live market data</span></span>
     <button class="icon-btn" id="bell-btn" type="button" aria-label="Signal alerts" aria-pressed="false" title="Signal alerts">
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/></svg>
     </button>
   </div>
 </header>
-<nav class="desknav" aria-label="Main">
-  <a href="#overview" data-nav="overview">Overview</a>
-  <a href="#scanners" data-nav="scanners">Scanners</a>
-  <a href="#pulse" data-nav="pulse">Pulse</a>
-  <a href="#risk" data-nav="risk">Risk</a>
-  <a href="#pricing" data-nav="pricing">Pricing</a>
-  <span class="desknav-note" id="scan-note">Live Binance data</span>
-</nav>
 <main id="view" class="view" tabindex="-1">
   <div class="skeleton-wrap" aria-label="Loading live market data">
     <div class="sk sk-title"></div><div class="sk sk-line"></div>
@@ -51,6 +68,8 @@
   <p class="muted small">Market data: Binance public API. Prices update about every second when connected; scanner checks run every 5 seconds on the latest cached candles.</p>
   <p class="muted small">© <span id="year"></span> Alpha-X-trader-s-. All rights reserved.</p>
 </footer>
+</div>
+</div>
 <nav class="bottomnav" aria-label="Main">
   <a href="#overview" data-nav="overview"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11 L12 3 L21 11"/><path d="M6 10v10h12V10"/></svg><span>Overview</span></a>
   <a href="#scanners" data-nav="scanners"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20 L16.5 16.5 M11 8v3l2 2"/></svg><span>Scanners</span></a>
