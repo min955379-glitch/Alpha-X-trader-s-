@@ -39,7 +39,10 @@ Guide. It is not claimed to be the reference site's secret formula.
   `/api/bootstrap` request (Vercel CDN, 25s + stale-while-revalidate)
   returns all tickers, heatmap RSI for all coins, and candles for deep-scan coins (top 180 by volume + all halal); then `!miniTicker@arr`
   plus 15m/1h kline WebSocket streams update prices and forming candles
-  about every second.
+  about every second. The coin chart (1M/15M/30M/1H/4H/1D) is visibly
+  live: the open coin subscribes to its selected-timeframe kline stream
+  (1M fetched on demand, not in the bootstrap payload) and every tick
+  redraws the forming candle, last-price line and header price.
 - Scanner re-checks affected coins within about 200ms of a stream update,
   with a 5-second safety recheck. No millisecond guarantee is claimed:
   Binance public streams update about once per second.

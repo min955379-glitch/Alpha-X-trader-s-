@@ -335,8 +335,11 @@ var state = {
   results: {}, signals: [], seenConfirmed: new Set(), stageSince: new Map(),
   lastCheck: 0, lastData: 0, wsOn: false, booted: false, initialScanDone: false,
   heatZone: "all", heatScope: "all", scanScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage",
-  alertsOn: false, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false
+  alertsOn: false, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false,
+  chartStream: "", chartRaf: 0, lastChartPrice: 0
 };
+var CHART_TFS = ["1m", "15m", "30m", "1h", "4h", "1d"];
+var TF_MS = { "1m": 60000, "15m": 900000, "30m": 1800000, "1h": 3600000, "4h": 14400000, "1d": 86400000 };
 var STABLE = { USDC: 1, FDUSD: 1, TUSD: 1, DAI: 1, BUSD: 1, USDP: 1, EUR: 1, GBP: 1, AUD: 1, BRL: 1, TRY: 1, JPY: 1, AEUR: 1, EURI: 1, XUSD: 1, USD1: 1, RLUSD: 1, USDE: 1, PYUSD: 1 };
 function isUsdtPair(sym, baseAsset) {
   if (!/USDT$/.test(sym)) return false;
@@ -395,12 +398,14 @@ function connectWs() {
     for (var i = 0; i < streams.length; i += 100) {
       try { ws.send(JSON.stringify({ method: "SUBSCRIBE", params: streams.slice(i, i + 100), id: i / 100 + 1 })); } catch (e) {}
     }
+    state.chartStream = ""; syncChartStream();
   };
   ws.onmessage = function (ev) {
     var rows; try { rows = JSON.parse(ev.data); } catch (e) { return; }
     if (rows && rows.data) rows = rows.data;
     if (rows && rows.e === "kline") { onKlineEvent(rows); return; }
     if (!Array.isArray(rows)) return;
+    var openSym = chartCoinSym();
     rows.forEach(function (t) {
       if (!state.universe.has(t.s)) return;
       var cur = state.tickers.get(t.s) || {};
@@ -412,6 +417,7 @@ function connectWs() {
       state.dirty.add(t.s);
     });
     scheduleScan();
+    if (openSym) liveChartTick(openSym);
     state.lastData = Date.now(); state.lastWs = Date.now(); state.lastTicker = Date.now();
   };
   ws.onclose = function () { state.wsOn = false; paintLive(); scheduleWs(); };
@@ -428,10 +434,83 @@ function liveState() {
   return { key: "reconnecting", text: "Reconnecting", cls: "" };
 }
 function patchLiveCandle(sym, price) {
-  ["15m", "30m", "1h", "4h", "1d"].forEach(function (tf) {
+  var now = Date.now();
+  CHART_TFS.forEach(function (tf) {
     var arr = state.candles.get(sym + "|" + tf);
-    if (arr && arr.length) { var c = arr[arr.length - 1]; c.c = price; if (price > c.h) c.h = price; if (price < c.l) c.l = price; }
+    if (!arr || !arr.length) return;
+    var step = TF_MS[tf], bucket = Math.floor(now / step) * step;
+    var c = arr[arr.length - 1];
+    if (c.t < bucket) {
+      /* candle rolled over: start the new forming candle live */
+      c = { t: bucket, o: c.c, h: Math.max(c.c, price), l: Math.min(c.c, price), c: price, v: 0 };
+      arr.push(c); if (arr.length > 260) arr.shift();
+    } else { c.c = price; if (price > c.h) c.h = price; if (price < c.l) c.l = price; }
   });
+}
+function chartCoinSym() {
+  if (typeof location === "undefined") return "";
+  var r = route();
+  return r.name === "coin" ? r.arg.toUpperCase() : "";
+}
+/* One extra kline stream for the OPEN coin at the SELECTED timeframe
+   (1m/30m/4h/1d, or any tf for non-deep coins), so the forming candle
+   updates live intra-candle. Deep coins already stream 15m+1h. */
+function syncChartStream() {
+  var sym = chartCoinSym();
+  var want = "";
+  if (sym && state.universe.has(sym)) {
+    var alreadyDeep = (coinTf === "15m" || coinTf === "1h") && deepSymbols().indexOf(sym) >= 0;
+    if (!alreadyDeep) want = sym.toLowerCase() + "@kline_" + coinTf;
+  }
+  if (want === state.chartStream) return;
+  if (ws && state.wsOn) {
+    if (state.chartStream) { try { ws.send(JSON.stringify({ method: "UNSUBSCRIBE", params: [state.chartStream], id: 901 })); } catch (e) {} }
+    if (want) { try { ws.send(JSON.stringify({ method: "SUBSCRIBE", params: [want], id: 902 })); } catch (e) {} }
+  }
+  state.chartStream = want;
+}
+/* Visibly live chart: every tick redraws the forming candle, last-price
+   line/label and header price (green/red flash), coalesced to one
+   animation frame. Binance public streams push about every second. */
+function liveChartTick(sym) {
+  if (chartCoinSym() !== sym || typeof document === "undefined") return;
+  if (state.chartRaf) return;
+  state.chartRaf = requestAnimationFrame(function () {
+    state.chartRaf = 0;
+    if (chartCoinSym() !== sym) return;
+    var t = state.tickers.get(sym); if (!t) return;
+    var dir = state.lastChartPrice && t.price !== state.lastChartPrice ? (t.price > state.lastChartPrice ? "tick-up" : "tick-down") : "";
+    state.lastChartPrice = t.price;
+    ["coin-live-price", "chart-fs-price"].forEach(function (id) {
+      var el = document.getElementById(id); if (!el) return;
+      el.textContent = fmtPrice(t.price);
+      if (dir) { el.classList.remove("tick-up", "tick-down"); void el.offsetWidth; el.classList.add(dir); }
+    });
+    updateChartCountdown();
+    if (!window.__chartDragging) drawChart(sym);
+  });
+}
+function updateChartCountdown() {
+  var el = document.getElementById("chart-countdown"); if (!el) return;
+  var step = TF_MS[coinTf] || 3600000;
+  var left = Math.max(0, Math.ceil((Math.floor(Date.now() / step) * step + step - Date.now()) / 1000));
+  var mm = Math.floor(left / 60), ss = left % 60;
+  var label = coinTf === "1d" ? Math.floor(left / 3600) + "h " + Math.floor((left % 3600) / 60) + "m"
+    : (mm < 10 ? "0" : "") + mm + ":" + (ss < 10 ? "0" : "") + ss;
+  var txt = (state.wsOn ? "LIVE" : "Backup live") + " \u00b7 " + coinTf.toUpperCase() + " candle closes in " + label;
+  if (el.textContent !== txt) el.textContent = txt;
+  el.className = "chart-live-tag" + (state.wsOn ? " on" : "");
+}
+function fetchChartCandles(sym, tf) {
+  return fetchJson("/api/v3/klines?symbol=" + sym + "&interval=" + tf + "&limit=220").then(function (rows) {
+    state.candles.set(sym + "|" + tf, rows.map(function (k) {
+      return { t: k[0], o: parseFloat(k[1]), h: parseFloat(k[2]), l: parseFloat(k[3]), c: parseFloat(k[4]), v: parseFloat(k[5]) };
+    }));
+    var t = state.tickers.get(sym); if (t) patchLiveCandle(sym, t.price);
+    if (chartCoinSym() === sym && coinTf === tf) {
+      if (document.getElementById("coin-chart")) drawChart(sym); else render(true);
+    }
+  }).catch(function () {});
 }
 function onKlineEvent(msg) {
   var sym = msg.s, k = msg.k; if (!sym || !k || !state.universe.has(sym)) return;
@@ -447,7 +526,7 @@ function onKlineEvent(msg) {
   state.lastData = Date.now(); state.lastWs = Date.now(); state.lastTicker = Date.now();
   state.dirty.add(sym);
   scheduleScan();
-  var r = route(); if (r.name === "coin" && r.arg.toUpperCase() === sym) drawChart(sym);
+  liveChartTick(sym);
 }
 function scheduleScan() {
   if (state.scanTimer || !state.booted) return;
@@ -584,14 +663,17 @@ function runScanDirty() {
   paintLive();
   if (!state.lastDirtyRender || now - state.lastDirtyRender > 2000) { state.lastDirtyRender = now; render(false); }
 }
-var TF_STEP = { "15m": 900000, "30m": 1800000, "1h": 3600000, "4h": 14400000, "1d": 86400000 };
+var TF_STEP = { "1m": 60000, "15m": 900000, "30m": 1800000, "1h": 3600000, "4h": 14400000, "1d": 86400000 };
 function applyBootstrap(p) {
   if (!p || !Array.isArray(p.tickers)) return false;
   state.universe.clear(); state.tickers.clear();
+  var wsFresh = state.wsOn && Date.now() - (state.lastWs || 0) < 15000;
+  var livePrices = {};
+  if (wsFresh) state.tickers.forEach(function (v, k) { livePrices[k] = v.price; });
   p.tickers.forEach(function (t) {
     if (!isUsdtPair(t[0], t[0].replace(/USDT$/, ""))) return;
     state.universe.add(t[0]);
-    state.tickers.set(t[0], { price: t[1], change: t[2], open: t[3], high: t[4], low: t[5], quoteVol: t[6] });
+    state.tickers.set(t[0], { price: livePrices[t[0]] || t[1], change: t[2], open: t[3], high: t[4], low: t[5], quoteVol: t[6] });
   });
   if (p.candles) Object.keys(p.candles).forEach(function (sym) {
     if (!state.universe.has(sym)) return;
@@ -600,6 +682,11 @@ function applyBootstrap(p) {
       var arr = [];
       for (var i = 0; i + 4 < s.c.length; i += 5) {
         arr.push({ t: s.t + (i / 5) * (s.s || TF_STEP[tf] || 3600000), o: s.c[i], h: s.c[i + 1], l: s.c[i + 2], c: s.c[i + 3], v: s.c[i + 4] });
+      }
+      var prev = state.candles.get(sym + "|" + tf);
+      if (wsFresh && prev && prev.length && arr.length && prev[prev.length - 1].t >= arr[arr.length - 1].t) {
+        if (prev[prev.length - 1].t === arr[arr.length - 1].t) arr[arr.length - 1] = prev[prev.length - 1];
+        else arr.push(prev[prev.length - 1]);
       }
       state.candles.set(sym + "|" + tf, arr);
     });
@@ -930,9 +1017,9 @@ function viewCoin(sym, methodId) {
   var t = state.tickers.get(sym);
   if (!t) return "<div class='empty'>Coin " + esc(sym) + " not found in live Binance USDT pairs. <a href='#overview'>Back to overview</a></div>";
   var candles = state.candles.get(sym + "|" + coinTf) || [];
-  if (!candles.length) queueCandles([sym], [coinTf, "1h", "30m", "15m", "4h", "1d"], 220, true);
+  if (!candles.length) { fetchChartCandles(sym, coinTf); queueCandles([sym], ["1h", "30m", "15m", "4h", "1d"], 220, true); }
   var r = rsiOf(state.candles.get(sym + "|1h") || []);
-  var tfs = ["15m", "30m", "1h", "4h", "1d"].map(function (tf) {
+  var tfs = CHART_TFS.map(function (tf) {
     return "<button type='button' class='chip" + (coinTf === tf ? " active" : "") + "' data-tf='" + tf + "' aria-pressed='" + (coinTf === tf) + "'>" + tf.toUpperCase() + "</button>";
   }).join("");
   var methodHtml = "";
@@ -953,25 +1040,87 @@ function viewCoin(sym, methodId) {
   }).join("");
   return "<p><a href='#scanners' class='muted'>← Scanners</a></p>" +
     "<h1>" + esc(base(sym)) + "/USDT</h1>" +
-    "<p class='lead'><span class='big-price'>" + fmtPrice(t.price) + "</span> <span class='" + (t.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(t.change) + " 24h</span></p>" +
+    "<p class='lead'><span class='big-price' id='coin-live-price'>" + fmtPrice(t.price) + "</span> <span class='" + (t.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(t.change) + " 24h</span></p>" +
     "<p class='muted'>24h volume $" + fmtVol(t.quoteVol) + " · 1H RSI " + fix1(r.now) + " · Checked " + ago(state.lastCheck) + "</p>" +
     "<p class='muted small'>" + (HALAL_CONFIRMED[base(sym)] ? "Halal-screened: confirmed by multiple screening sources. Screening research, not a fatwa." : HALAL_SET[base(sym)] ? "Halal-screened: single-source listing, scholars differ. Screening research, not a fatwa." : "Not in the halal-screened list.") + "</p>" +
     "<div class='chips'>" + tfs + "</div>" +
-    (candles.length ? "<div class='chart-wrap'><div class='chart-tools'><span class='muted small'>Drag to pan \u00b7 scroll or pinch to zoom \u00b7 tap/hover for OHLC</span><button type='button' class='chip' id='chart-reset'>Reset view</button></div><canvas class='chart' id='coin-chart' width='1100' height='320' tabindex='0' role='img' aria-label='Interactive candle chart for " + esc(sym) + " " + coinTf + ". Drag to pan, scroll or pinch to zoom, arrow keys pan, plus and minus zoom, 0 resets.'></canvas><div class='chart-tip' id='chart-tip' hidden></div></div>"
+    (candles.length ? "<div class='chart-wrap' id='chart-wrap'>" +
+      "<div class='chart-fs-head'><span class='chart-fs-title'>" + esc(base(sym)) + "/USDT <b id='chart-fs-price'>" + fmtPrice(t.price) + "</b> <span class='muted' id='chart-fs-tf'>" + coinTf.toUpperCase() + "</span></span><div class='chips chart-fs-tfs'>" + tfs + "</div></div>" +
+      "<div class='chart-tools'><span class='chart-live-tag' id='chart-countdown'>LIVE</span><span class='muted small'>Live chart \u00b7 drag to pan \u00b7 scroll or pinch to zoom \u00b7 drag price/time axis to scale \u00b7 tap/hover for OHLC</span><button type='button' class='chip' id='chart-reset'>Reset view</button></div>" +
+      "<div class='chart-stage'><canvas class='chart' id='coin-chart' width='1100' height='320' tabindex='0' role='img' aria-label='Interactive candle chart for " + esc(sym) + " " + coinTf + ". Drag to pan, scroll or pinch to zoom, drag the price or time axis to scale, arrow keys pan, plus and minus zoom, F for full screen, 0 resets.'></canvas><div class='chart-tip' id='chart-tip' hidden></div>" +
+      "<button type='button' class='chart-fs-btn' id='chart-fs-btn' title='Full screen' aria-label='Full screen' aria-pressed='false'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M8 3H5a2 2 0 0 0-2 2v3'/><path d='M16 3h3a2 2 0 0 1 2 2v3'/><path d='M8 21H5a2 2 0 0 1-2-2v-3'/><path d='M16 21h3a2 2 0 0 0 2-2v-3'/></svg><span class='chart-fs-label'>Full screen</span></button>" +
+      "<button type='button' class='chart-fs-close' id='chart-fs-close' title='Exit full screen' aria-label='Exit full screen' hidden><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><path d='M18 6 6 18'/><path d='m6 6 12 12'/></svg></button>" +
+      "</div></div>"
                     : "<div class='empty'>Candles for " + coinTf.toUpperCase() + " are loading\u2026</div>") +
     "<section class='panel' style='margin-top:18px'><h2>Checklists</h2>" + methodHtml + "</section>" +
     "<section class='panel'><h2>Signal history (this session)</h2>" +
     (history ? "<div class='table-wrap'><table><thead><tr><th>Method</th><th>Side</th><th>When</th><th class='num'>Price</th></tr></thead><tbody>" + history + "</tbody></table></div>"
              : "<div class='empty'>No confirmed signal for this coin in this session yet.</div>") + "</section>";
 }
-var chartView = { sym: "", tf: "", count: 90, offset: 0, hover: -1 };
+var chartView = { sym: "", tf: "", count: 90, offset: 0, hover: -1, priceScale: 1 };
+/* ---------- chart fullscreen (native API + CSS fallback) ---------- */
+var chartFsState = { pushed: false, suppressPop: false };
+function chartWrapEl() { return document.getElementById("chart-wrap"); }
+function chartFsActive() {
+  var w = chartWrapEl();
+  return !!(w && (document.fullscreenElement === w || w.classList.contains("chart-fs-fallback")));
+}
+function syncChartFs() {
+  var on = chartFsActive();
+  document.body.classList.toggle("chart-fs-open", on);
+  var btn = document.getElementById("chart-fs-btn"), close = document.getElementById("chart-fs-close");
+  if (btn) btn.setAttribute("aria-pressed", on ? "true" : "false");
+  if (close) close.hidden = !on;
+  var r = route();
+  if (r.name === "coin") setTimeout(function () { drawChart(r.arg.toUpperCase()); }, 60);
+}
+function chartFsFallback() {
+  var w = chartWrapEl(); if (!w) return;
+  w.classList.add("chart-fs-fallback"); syncChartFs();
+}
+function enterChartFs() {
+  var w = chartWrapEl(); if (!w || chartFsActive()) return;
+  try { history.pushState({ chartFs: true }, "", location.href); chartFsState.pushed = true; } catch (e) {}
+  if (w.requestFullscreen) {
+    var p = null;
+    try { p = w.requestFullscreen(); } catch (e) { p = null; }
+    if (p && p.catch) p.catch(function () { chartFsFallback(); });
+    else if (!document.fullscreenElement) setTimeout(function () { if (!document.fullscreenElement && !chartFsActive()) chartFsFallback(); }, 350);
+  } else chartFsFallback();
+  setTimeout(syncChartFs, 80);
+}
+function exitChartFs(fromPop) {
+  var w = chartWrapEl();
+  if (w) w.classList.remove("chart-fs-fallback");
+  if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) {} }
+  syncChartFs();
+  if (chartFsState.pushed && !fromPop) {
+    chartFsState.suppressPop = true; chartFsState.pushed = false;
+    try { history.back(); } catch (e) { chartFsState.suppressPop = false; }
+  } else chartFsState.pushed = false;
+}
+function toggleChartFs() { if (chartFsActive()) exitChartFs(false); else enterChartFs(); }
+if (typeof document !== "undefined" && !window._chartFsBound) {
+  window._chartFsBound = true;
+  document.addEventListener("fullscreenchange", function () {
+    if (!document.fullscreenElement && chartFsState.pushed && !chartFsActive()) {
+      chartFsState.suppressPop = true; chartFsState.pushed = false;
+      try { history.back(); } catch (e) { chartFsState.suppressPop = false; }
+    }
+    syncChartFs();
+  });
+  window.addEventListener("popstate", function () {
+    if (chartFsState.suppressPop) { chartFsState.suppressPop = false; return; }
+    if (chartFsActive()) exitChartFs(true);
+  });
+}
 function drawChart(sym) {
   var cv = document.getElementById("coin-chart");
   if (!cv) return;
   var all = state.candles.get(sym + "|" + coinTf) || [];
   if (!all.length) return;
   if (chartView.sym !== sym || chartView.tf !== coinTf) {
-    chartView = { sym: sym, tf: coinTf, count: Math.min(90, all.length), offset: 0, hover: -1 };
+    chartView = { sym: sym, tf: coinTf, count: Math.min(90, all.length), offset: 0, hover: -1, priceScale: 1 };
   }
   window.__chartView = chartView;
   function visible() {
@@ -993,6 +1142,8 @@ function drawChart(sym) {
     var hi = Math.max.apply(null, candles.map(function (c) { return c.h; }));
     var lo = Math.min.apply(null, candles.map(function (c) { return c.l; }));
     var pad = (hi - lo) * 0.08 || hi * 0.01; hi += pad; lo -= pad;
+    var midP = (hi + lo) / 2, halfP = (hi - lo) / 2 * (chartView.priceScale || 1);
+    hi = midP + halfP; lo = midP - halfP;
     function y(p) { return plotH - (p - lo) / (hi - lo) * plotH; }
     var step = plotW / candles.length, bw = Math.max(1.5, Math.min(18, step * 0.62));
     var vmax = Math.max.apply(null, candles.map(function (c) { return c.v || 0; })) || 1;
@@ -1033,6 +1184,7 @@ function drawChart(sym) {
       ctx.beginPath(); ctx.moveTo(hx, 0); ctx.lineTo(hx, plotH + volH); ctx.stroke(); ctx.setLineDash([]);
     }
     chartView._plotW = plotW; chartView._step = step; chartView._candles = candles;
+    chartView._plotH = plotH; chartView._volH = volH; chartView._axisW = axisW; chartView._timeH = timeH;
   }
   function showTip(clientX) {
     var tip = document.getElementById("chart-tip");
@@ -1067,20 +1219,43 @@ function drawChart(sym) {
     paint();
   }
   paint();
+  var fsBtn = document.getElementById("chart-fs-btn"), fsClose = document.getElementById("chart-fs-close");
+  if (fsBtn && !fsBtn._bound) { fsBtn._bound = true; fsBtn.addEventListener("click", function () { toggleChartFs(); }); }
+  if (fsClose && !fsClose._bound) { fsClose._bound = true; fsClose.addEventListener("click", function () { exitChartFs(false); }); }
+  if (chartFsActive()) syncChartFs();
   if (cv._bound) return;
   cv._bound = true;
-  var pointers = new Map(), dragX = 0, dragOffset = 0, pinchDist = 0, pinchCount = 0, moved = false;
+  var pointers = new Map(), dragX = 0, dragY = 0, dragOffset = 0, pinchDist = 0, pinchCount = 0, moved = false;
+  var dragMode = "pan", startScale = 1, startCount = 90;
+  function zoneOf(e) {
+    var rect = cv.getBoundingClientRect();
+    var x = e.clientX - rect.left, y = e.clientY - rect.top;
+    if (x > (chartView._plotW || rect.width - 66)) return "price";
+    if (y > (chartView._plotH || 0) + (chartView._volH || 0)) return "time";
+    return "pan";
+  }
+  function resetChartView() {
+    chartView.count = Math.min(90, all.length); chartView.offset = 0; chartView.priceScale = 1; hideTip();
+  }
   cv.addEventListener("pointerdown", function (e) {
     cv.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); window.__chartDragging = true;
-    dragX = e.clientX; dragOffset = chartView.offset; moved = false;
+    dragX = e.clientX; dragY = e.clientY; dragOffset = chartView.offset; moved = false;
+    dragMode = zoneOf(e); startScale = chartView.priceScale || 1; startCount = chartView.count;
     if (pointers.size === 2) {
       var pts = Array.from(pointers.values());
       pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y); pinchCount = chartView.count;
     }
   });
   cv.addEventListener("pointermove", function (e) {
-    if (!pointers.has(e.pointerId)) { if (e.pointerType === "mouse") showTip(e.clientX); return; }
+    if (!pointers.has(e.pointerId)) {
+      if (e.pointerType === "mouse") {
+        var z = zoneOf(e);
+        cv.style.cursor = z === "price" ? "ns-resize" : z === "time" ? "ew-resize" : "grab";
+        if (z === "pan") showTip(e.clientX); else if (chartView.hover >= 0) hideTip();
+      }
+      return;
+    }
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 2) {
       var pts = Array.from(pointers.values());
@@ -1088,30 +1263,54 @@ function drawChart(sym) {
       if (dist > 0 && pinchDist > 0) { chartView.count = pinchCount * pinchDist / dist; moved = true; paint(); }
       return;
     }
-    var dx = e.clientX - dragX;
+    var dx = e.clientX - dragX, dy = e.clientY - dragY;
+    if (dragMode === "price") {
+      if (Math.abs(dy) > 3) moved = true;
+      if (moved) { chartView.priceScale = Math.max(0.15, Math.min(6, startScale * Math.exp(dy / 160))); paint(); }
+      return;
+    }
+    if (dragMode === "time") {
+      if (Math.abs(dx) > 3) moved = true;
+      if (moved) { chartView.count = startCount * Math.exp(-dx / 220); paint(); }
+      return;
+    }
     if (Math.abs(dx) > 3) moved = true;
     if (moved) { chartView.offset = dragOffset + Math.round(dx / (chartView._step || 8)); paint(); }
   });
   function endPointer(e) {
-    var wasTap = pointers.has(e.pointerId) && !moved && pointers.size === 1;
+    var wasTap = pointers.has(e.pointerId) && !moved && pointers.size === 1 && dragMode === "pan";
     pointers.delete(e.pointerId); if (!pointers.size) window.__chartDragging = false;
     if (wasTap) showTip(e.clientX);
   }
   cv.addEventListener("pointerup", endPointer);
   cv.addEventListener("pointercancel", endPointer);
   cv.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse" && !pointers.size) hideTip(); });
-  cv.addEventListener("wheel", function (e) { e.preventDefault(); zoomAt(e.deltaY > 0 ? 1.15 : 0.87, e.clientX); }, { passive: false });
-  cv.addEventListener("dblclick", function () { chartView.count = Math.min(90, all.length); chartView.offset = 0; hideTip(); });
+  cv.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    if (zoneOf(e) === "price") {
+      chartView.priceScale = Math.max(0.15, Math.min(6, (chartView.priceScale || 1) * (e.deltaY > 0 ? 1.12 : 0.89)));
+      paint();
+    } else zoomAt(e.deltaY > 0 ? 1.15 : 0.87, e.clientX);
+  }, { passive: false });
+  cv.addEventListener("dblclick", function (e) {
+    var z = zoneOf(e);
+    if (z === "price") { chartView.priceScale = 1; paint(); }
+    else if (z === "time") { chartView.count = Math.min(90, all.length); chartView.offset = 0; paint(); }
+    else resetChartView();
+  });
   cv.addEventListener("keydown", function (e) {
     var n = Math.max(1, Math.round(chartView.count * 0.1));
     if (e.key === "ArrowLeft") { chartView.offset += n; paint(); e.preventDefault(); }
     else if (e.key === "ArrowRight") { chartView.offset -= n; paint(); e.preventDefault(); }
     else if (e.key === "+" || e.key === "=") { zoomAt(0.8); e.preventDefault(); }
     else if (e.key === "-" || e.key === "_") { zoomAt(1.25); e.preventDefault(); }
-    else if (e.key === "0") { chartView.count = Math.min(90, all.length); chartView.offset = 0; paint(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { chartView.priceScale = Math.max(0.15, (chartView.priceScale || 1) * 0.9); paint(); e.preventDefault(); }
+    else if (e.key === "ArrowDown") { chartView.priceScale = Math.min(6, (chartView.priceScale || 1) * 1.11); paint(); e.preventDefault(); }
+    else if (e.key === "f" || e.key === "F") { toggleChartFs(); e.preventDefault(); }
+    else if (e.key === "0") { resetChartView(); e.preventDefault(); }
   });
   var reset = document.getElementById("chart-reset");
-  if (reset) reset.addEventListener("click", function () { chartView.count = Math.min(90, all.length); chartView.offset = 0; hideTip(); });
+  if (reset) reset.addEventListener("click", resetChartView);
   if (!window._chartResizeBound) {
     window._chartResizeBound = true;
     var rz = null;
@@ -1140,6 +1339,21 @@ function render(force) {
   var typing = active && (active.id === "method-filter" || active.id === "global-search" || /^risk-/.test(active.id || ""));
   if (!force && typing && key === lastRouteKey) { paintLive(); return; }
   if (!force && typeof document !== "undefined" && (document.hidden || window.__chartDragging)) return;
+  if (chartFsActive()) {
+    if (r.name !== "coin") exitChartFs(false);
+    else {
+      var ft = state.tickers.get(r.arg.toUpperCase());
+      var fp = document.getElementById("chart-fs-price"), fl = document.getElementById("chart-fs-tf");
+      if (fp && ft) fp.textContent = fmtPrice(ft.price);
+      if (fl) fl.textContent = coinTf.toUpperCase();
+      document.querySelectorAll("[data-tf]").forEach(function (b) {
+        var onTf = b.getAttribute("data-tf") === coinTf;
+        b.classList.toggle("active", onTf); b.setAttribute("aria-pressed", onTf ? "true" : "false");
+      });
+      drawChart(r.arg.toUpperCase()); paintLive(); return;
+    }
+  }
+  if (r.name !== "coin" && state.chartStream) syncChartStream();
   var expandedSyms = [];
   view.querySelectorAll("[data-expand][aria-expanded='true']").forEach(function (b) { expandedSyms.push(b.getAttribute("data-sym")); });
   lastRouteKey = key;
@@ -1160,7 +1374,7 @@ function render(force) {
   else if (r.name === "pulse") view.innerHTML = viewPulse();
   else if (r.name === "risk") { view.innerHTML = viewRisk(); bindRisk(); }
   else if (r.name === "pricing") view.innerHTML = viewPricing();
-  else if (r.name === "coin") { view.innerHTML = viewCoin(r.arg.toUpperCase(), r.query.method); drawChart(r.arg.toUpperCase()); }
+  else if (r.name === "coin") { view.innerHTML = viewCoin(r.arg.toUpperCase(), r.query.method); drawChart(r.arg.toUpperCase()); syncChartStream(); updateChartCountdown(); }
   else view.innerHTML = viewOverview();
   bindView(r);
   if (expandedSyms.length) view.querySelectorAll("[data-expand]").forEach(function (b) {
@@ -1197,7 +1411,10 @@ function bindView(r) {
   document.querySelectorAll("[data-tf]").forEach(function (b) {
     b.addEventListener("click", function () {
       coinTf = b.getAttribute("data-tf");
-      if (r.name === "coin" && !state.candles.has(r.arg.toUpperCase() + "|" + coinTf)) queueCandles([r.arg.toUpperCase()], [coinTf], 220);
+      if (r.name === "coin") {
+        syncChartStream();
+        if (!state.candles.has(r.arg.toUpperCase() + "|" + coinTf)) fetchChartCandles(r.arg.toUpperCase(), coinTf);
+      }
       render(true);
     });
   });
@@ -1270,6 +1487,7 @@ function boot() {
   if (sidebar) sidebar.querySelectorAll("a").forEach(function (a) { a.addEventListener("click", function () { setDrawer(false); }); });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") {
+      if (chartFsActive()) exitChartFs(false);
       var pop = document.getElementById("popup"); if (pop && !pop.hidden) pop.hidden = true;
       if (sidebar && sidebar.classList.contains("open")) { setDrawer(false); if (menuBtn) menuBtn.focus(); }
     }
@@ -1308,6 +1526,17 @@ function boot() {
     runScan();
     setInterval(runScan, 5000); /* safety full recheck; live streams recheck within ~200ms */
     setInterval(paintLive, 1000);
+    setInterval(function () {
+      updateChartCountdown();
+      var sym = chartCoinSym();
+      if (sym && !state.wsOn) {
+        fetchJson("/api/v3/ticker/price?symbol=" + sym).then(function (d) {
+          var price = parseFloat(d.price); if (!price) return;
+          var cur = state.tickers.get(sym) || {}; cur.price = price; state.tickers.set(sym, cur);
+          patchLiveCandle(sym, price); state.lastTicker = Date.now(); liveChartTick(sym);
+        }).catch(function () {});
+      }
+    }, 2000);
     setInterval(function () { if (!state.wsOn) loadTickers().catch(function () {}); }, 10000);
     setInterval(function () {
       if (!state.apiMode) return;
@@ -1332,7 +1561,7 @@ function boot() {
       startLive();
     });
   }
-  window.__alphaLive = { onKlineEvent: onKlineEvent, scheduleScan: scheduleScan, runScanDirty: runScanDirty };
+  window.__alphaLive = { onKlineEvent: onKlineEvent, scheduleScan: scheduleScan, runScanDirty: runScanDirty, liveChartTick: liveChartTick, patchLiveCandle: patchLiveCandle, syncChartStream: syncChartStream };
   var snap = loadSnapshot();
   if (snap && applyBootstrap(snap)) startLive(); /* instant paint from last visit */
   fetchBootstrap().then(function (p) {
@@ -1352,6 +1581,6 @@ if (typeof document !== "undefined") {
   else boot();
 }
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair };
+  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS };
 }
 })();
