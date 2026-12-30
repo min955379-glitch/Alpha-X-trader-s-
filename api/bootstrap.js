@@ -12,19 +12,23 @@ var HALAL_SET = {}; HALAL_LIST.forEach(function (b) { HALAL_SET[b] = 1; });
 function isHalalBase(b) { return !!HALAL_SET[b]; }
 
 var TFS = [["15m",100,900000],["30m",100,1800000],["1h",220,3600000],["4h",140,14400000],["1d",220,86400000]];
-var BASES = ["https://data-api.binance.vision","https://api.binance.com"];
+var BASES = ["https://data-api.binance.vision","https://api.binance.com","https://api1.binance.com","https://api2.binance.com","https://api3.binance.com","https://api4.binance.com"];
+var baseIdx = 0; /* remembered working mirror, rotates on failure */
 var cache = { ts: 0, payload: null, building: null };
 function pnum(v, prec) { var n = parseFloat(v); return isFinite(n) ? Number(n.toPrecision(prec)) : 0; }
 async function fetchJson(path) {
   var lastErr = null;
-  for (var i = 0; i < BASES.length; i++) {
+  for (var n = 0; n < BASES.length; n++) {
+    var i = (baseIdx + n) % BASES.length;
     try {
       var ctrl = new AbortController(); var timer = setTimeout(function(){ctrl.abort();}, 10000);
       var r = await fetch(BASES[i] + path, { signal: ctrl.signal, headers: { "accept": "application/json" } });
       clearTimeout(timer);
       if (r.status === 429 || r.status === 418) throw new Error("rate");
       if (!r.ok) throw new Error("http " + r.status);
-      return await r.json();
+      var data = await r.json();
+      baseIdx = i;
+      return data;
     } catch (e) { lastErr = e; if (e && e.message === "rate") break; }
   }
   throw lastErr || new Error("fetch failed");

@@ -41,20 +41,43 @@ Guide. It is not claimed to be the reference site's secret formula.
 - Binance public API only, no API key (a key does not speed the public
   feed, and a secret in a website would be stolen): one cached
   `/api/bootstrap` request (Vercel CDN, 25s + stale-while-revalidate)
-  returns all tickers, heatmap RSI for all coins, and candles for deep-scan coins (top 180 by volume + all halal); then `!miniTicker@arr`
-  plus 15m/1h kline streams on one WebSocket and 30m/4h kline streams on a
-  second WebSocket (each under the 1024-stream connection limit; 1d is
-  price-patched by miniTicker) update prices and forming candles about
-  every second. The status pill says so honestly if one connection drops. The coin chart (1M/15M/30M/1H/4H/1D) is visibly
+  returns all tickers, heatmap RSI for all coins, and candles for deep-scan coins (top 180 by volume + all halal); then Binance SPOT
+  public WebSockets (no key; futures/private streams are not used):
+  connection 1 = `!miniTicker@arr` + 15m/1h klines (565 streams),
+  connection 2 = 30m/4h klines + `aggTrade` real last-trade prices
+  (846 streams) — each under Binance's 1024-stream limit, client
+  sends queued at most 5/second, 1d price-patched every tick.
+  Endpoint failover `stream.binance.com:9443` -> `:443` ->
+  `data-stream.binance.vision` (same public data when the first is
+  geo-blocked, HTTP 451), working endpoint remembered per session,
+  exponential backoff with jitter, proactive reconnect at 23.5h
+  (Binance kills connections at 24h), stale watchdog, and instant
+  resume when the tab/network returns. aggTrade moves forming
+  candles sub-second between the ~1s miniTicker pushes (bursts
+  coalesced per coin); the open coin also streams `depth20@100ms`
+  for a small bid/ask/spread readout. The status pill is honest:
+  Live tick / Live 1s / Backup / Reconnecting. The coin chart (1M/15M/30M/1H/4H/1D) is visibly
   live: the open coin subscribes to its selected-timeframe kline stream
   (1M fetched on demand, not in the bootstrap payload) and every tick
   redraws the forming candle, last-price line and header price.
+  Chart history: opening a coin loads 1000 public candles for the
+  selected timeframe; panning left lazy-loads older 1000-candle
+  pages (endTime, merged/deduped, cached per coin+timeframe, view
+  anchored with no jump), zoom out far with date axis, Reset
+  returns to the live edge. No API key is needed for history.
 - Scanner re-checks affected coins within about 75ms of a stream update,
   on the live forming candle, with a 5-second safety recheck. Cached
-  bootstrap data never overwrites a live forming candle. No millisecond
-  guarantee is claimed: Binance public streams update about once per
-  second, so the earliest possible signal is the first tick that
-  completes the checklist.
+  bootstrap data never overwrites a live forming candle, and a fresher
+  aggTrade price wins over the ~1s miniTicker price. No millisecond
+  guarantee is claimed: the earliest possible signal is the first
+  trade/tick that completes the checklist, then about 75ms to recheck.
+  Backup sources: REST mirrors data-api.binance.vision ->
+  api.binance.com -> api1..api4.binance.com and WebSocket
+  stream.binance.com:9443 -> :443 -> data-stream.binance.vision,
+  working endpoint remembered, automatic switch. KuCoin/Bybit
+  public spot were checked and send no CORS allow-origin, so a
+  browser cannot use them as backup; emergency fallback is the
+  Binance mirrors plus the cached snapshot labelled stale.
 - If the bootstrap API fails, the site falls back to direct Binance
   fetching. The site shows real counts and a stale-data
   warning instead of pretending.

@@ -34,9 +34,9 @@ const SITE_CONFIG = {
     leadsTable: "leads"
   },
   binance: {
-    apiBase: "https://api.binance.com",
+    apiBase: "https://data-api.binance.vision",
     wsBase: "wss://stream.binance.com:9443",
-    apiBaseFallback: "https://data-api.binance.vision"
+    apiBaseFallback: "https://api.binance.com"
   },
   scanner: {
     rsiPeriod: 14,

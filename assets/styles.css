@@ -429,12 +429,32 @@ body.chart-fs-open{overflow:hidden}
 @media (max-height:480px) and (orientation:landscape){.chart-fs-title{font-size:15px}.chart-wrap:fullscreen .chart-tools,.chart-wrap.chart-fs-fallback .chart-tools{display:none}}
 .chart-live-tag{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;letter-spacing:.4px;color:var(--amber);border:1px solid var(--line);border-radius:999px;padding:4px 10px;background:rgba(28,36,56,.7)}
 .chart-live-tag.on{color:var(--green)}
+.chart-book{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.chart-book:empty{display:none}
 .chart-live-tag::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor;animation:pulse 1.2s infinite}
 #coin-live-price,#chart-fs-price{transition:color .25s ease}
 #coin-live-price.tick-up,#chart-fs-price.tick-up{color:var(--green)}
 #coin-live-price.tick-down,#chart-fs-price.tick-down{color:var(--red)}
 @media (prefers-reduced-motion:reduce){.chart-live-tag::before{animation:none}#coin-live-price,#chart-fs-price{transition:none}}
 @media (max-width:430px){.top-brand{display:none}}
+/* fullscreen stability: fixed head/tools height, no wrap/reflow,
+   tabular fixed slots, no colour cycling, stable svh height */
+body.chart-fs-open{overscroll-behavior:none}
+.chart-wrap.chart-fs-fallback{height:100svh}
+.chart-wrap:fullscreen,.chart-wrap.chart-fs-fallback{overscroll-behavior:none}
+.chart-wrap:fullscreen .chart-fs-head,.chart-wrap.chart-fs-fallback .chart-fs-head{flex:none;height:84px;flex-wrap:nowrap;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:6px;overflow:hidden}
+.chart-fs-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;line-height:30px;height:30px;flex:none}
+.chart-fs-title b{display:inline-block;min-width:9ch;text-align:right;font-variant-numeric:tabular-nums;color:var(--text)}
+.chart-fs-tfs{flex:none;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;height:38px;align-items:center;scrollbar-width:none}
+.chart-fs-tfs::-webkit-scrollbar{display:none}
+.chart-fs-tfs .chip{flex:none}
+.chart-wrap:fullscreen .chart-tools,.chart-wrap.chart-fs-fallback .chart-tools{flex:none;height:34px;flex-wrap:nowrap;overflow:hidden}
+.chart-live-tag{font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+.chart-wrap:fullscreen .chart-live-tag,.chart-wrap.chart-fs-fallback .chart-live-tag{color:var(--green);min-width:27ch;justify-content:center}
+.chart-wrap:fullscreen #chart-fs-price,.chart-wrap.chart-fs-fallback #chart-fs-price{color:var(--text);transition:none}
+.chart-book{overflow:hidden;text-overflow:ellipsis}
+#coin-live-price,#chart-fs-price{font-variant-numeric:tabular-nums}
+.live-pill{font-variant-numeric:tabular-nums;white-space:nowrap}
 
 /* ---- bell notification centre + compact non-blocking toasts ---- */
 .bell-btn{position:relative}
