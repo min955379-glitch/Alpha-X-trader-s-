@@ -368,7 +368,7 @@ function loadTickers() {
         quoteVol: parseFloat(t.quoteVolume)
       });
     });
-    state.lastData = Date.now();
+    state.lastData = Date.now(); state.lastRestTicker = Date.now(); state.lastTicker = Date.now();
   });
 }
 var ws = null, wsRetry = 0;
@@ -388,12 +388,21 @@ function connectWs() {
       state.tickers.set(t.s, cur);
       patchLiveCandle(t.s, cur.price);
     });
-    state.lastData = Date.now();
+    state.lastData = Date.now(); state.lastWs = Date.now(); state.lastTicker = Date.now();
   };
   ws.onclose = function () { state.wsOn = false; paintLive(); scheduleWs(); };
   ws.onerror = function () { try { ws.close(); } catch (e) {} };
 }
-function scheduleWs() { wsRetry = Math.min(wsRetry + 1, 6); setTimeout(connectWs, 1000 * Math.pow(2, wsRetry)); }
+var wsTimer = null;
+function scheduleWs() { if (wsTimer) return; wsRetry = Math.min(wsRetry + 1, 6); wsTimer = setTimeout(function () { wsTimer = null; connectWs(); }, 1000 * Math.pow(2, wsRetry)); }
+function liveState() {
+  var now = Date.now();
+  if (!state.booted) return { key: "connecting", text: "Connecting", cls: "" };
+  if (state.wsOn && now - (state.lastWs || 0) < 15000) return { key: "live", text: "Live market data", cls: "on" };
+  if (now - (state.lastRestTicker || 0) < 25000) return { key: "backup", text: "Backup live \u00b7 10s", cls: "dot-amber" };
+  if (now - (state.lastTicker || state.lastData || 0) > 30000) return { key: "stale", text: "Data stale", cls: "" };
+  return { key: "reconnecting", text: "Reconnecting", cls: "" };
+}
 function patchLiveCandle(sym, price) {
   ["15m", "30m", "1h", "4h", "1d"].forEach(function (tf) {
     var arr = state.candles.get(sym + "|" + tf);
@@ -489,8 +498,9 @@ function notifySignal(sym, side, method, price) {
     pop.hidden = false;
     pop.innerHTML = "<b>New signal: " + esc(base(sym)) + " " + side + "</b><br>" + esc(method) + " · " + fmtPrice(price) +
       " · just now<br><a class='btn btn-primary' style='margin-top:10px' href='#coin/" + sym + "'>Open " + esc(base(sym)) + "</a> " +
-      "<button class='btn' style='margin-top:10px' type='button' onclick='document.getElementById(\"popup\").hidden=true'>Close</button>";
-    setTimeout(function () { pop.hidden = true; }, 12000);
+      "<button class='btn' style='margin-top:10px' type='button' data-popup-close>Close</button>";
+    if (state.popupTimer) clearTimeout(state.popupTimer);
+    state.popupTimer = setTimeout(function () { pop.hidden = true; }, 12000);
   }
   if (state.alertsOn) {
     try {
@@ -542,7 +552,7 @@ function coinRow(row, methodId) {
   var lab = stageLabel(row);
   var labCls = row.stage === "confirmed" ? (row.side === "BUY" ? "stage-buy" : "stage-sell")
     : row.side === "SELL" ? "stage-sell" : row.stage === "ready" ? "stage-ready" : "stage-watch";
-  return "<article class='coin-row'><button class='coin-head' type='button' aria-expanded='false' data-expand>" +
+  return "<article class='coin-row'><button class='coin-head' type='button' aria-expanded='false' data-expand data-sym='" + row.sym + "'>" +
     "<span class='coin-ico'>" + esc(base(row.sym).slice(0, 4)) + "</span>" +
     "<span class='coin-main'><b>" + esc(base(row.sym)) + "<span class='coin-pair'>/USDT</span></b>" +
     "<span>" + esc(row.summary) + "</span></span>" +
@@ -615,10 +625,10 @@ function viewOverview() {
   var zoneBar = ZONES.slice(1).map(function (z) {
     var n = zoneCount(z);
     return "<button type='button' class='zone-seg seg-" + z.id + (state.heatZone === z.id ? " active" : "") + "' data-zone='" + z.id +
-      "' style='flex:" + Math.max(n, heat.length * 0.012) + "' title='" + z.label + " " + z.range + "'>" + n + "</button>";
+      "' style='flex:" + Math.max(n, heat.length * 0.012) + "' title='" + z.label + " " + z.range + "' aria-label='" + z.label + " " + z.range + ", " + n + " coins' aria-pressed='" + (state.heatZone === z.id) + "'>" + n + "</button>";
   }).join("");
   var zoneChips = ZONES.map(function (z) {
-    return "<button type='button' class='chip" + (state.heatZone === z.id ? " active" : "") + "' data-zone='" + z.id + "'>" +
+    return "<button type='button' class='chip" + (state.heatZone === z.id ? " active" : "") + "' data-zone='" + z.id + "' aria-pressed='" + (state.heatZone === z.id) + "'>" +
       (z.id === "all" ? "" : "<span class='chip-dot dot-" + z.id + "'></span>") + z.label +
       (z.range ? " <span class='chip-range'>" + z.range + "</span>" : "") + " <b>" + zoneCount(z) + "</b></button>";
   }).join("");
@@ -634,7 +644,7 @@ function viewOverview() {
     "<h1 class='hero-title'>" + mood + "</h1>" +
     "<p class='hero-sub'>" + up + " of " + all.length + " coins are up in the last 24 hours, " + down + " are down.</p>" +
     "<div class='mood-bar' role='img' aria-label='" + up + " coins up, " + down + " down'><div class='mood-up' style='width:" + upPct + "%'></div><div class='mood-down' style='flex:1'></div></div>" +
-    "<p class='hero-live'><span class='dot on'></span> Live, scanning " + state.universe.size + " coins on Binance</p></div>" +
+    "<p class='hero-live'><span class='dot " + liveState().cls + "' id='hero-dot'></span> <span id='hero-live-text'>" + liveState().text + "</span> \u00b7 scanning " + state.universe.size + " coins on Binance</p></div>" +
     "<div class='hero-prices'>" +
       "<a class='hero-price' href='#coin/BTCUSDT'><span class='muted small'>Bitcoin</span><div class='big-price'>" + fmtPrice(btc.price) + "</div><span class='" + (btc.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(btc.change) + " today</span></a>" +
       "<a class='hero-price' href='#coin/ETHUSDT'><span class='muted small'>Ethereum</span><div class='big-price'>" + fmtPrice(eth.price) + "</div><span class='" + (eth.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(eth.change) + " today</span></a>" +
@@ -767,7 +777,7 @@ function viewCoin(sym, methodId) {
   if (!candles.length) queueCandles([sym], [coinTf, "1h", "30m", "15m", "4h", "1d"], 220, true);
   var r = rsiOf(state.candles.get(sym + "|1h") || []);
   var tfs = ["15m", "30m", "1h", "4h", "1d"].map(function (tf) {
-    return "<button type='button' class='chip" + (coinTf === tf ? " active" : "") + "' data-tf='" + tf + "'>" + tf.toUpperCase() + "</button>";
+    return "<button type='button' class='chip" + (coinTf === tf ? " active" : "") + "' data-tf='" + tf + "' aria-pressed='" + (coinTf === tf) + "'>" + tf.toUpperCase() + "</button>";
   }).join("");
   var methodHtml = "";
   var methodsToShow = methodId ? METHODS.filter(function (m) { return m.id === methodId; }) : METHODS;
@@ -790,42 +800,169 @@ function viewCoin(sym, methodId) {
     "<p class='lead'><span class='big-price'>" + fmtPrice(t.price) + "</span> <span class='" + (t.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(t.change) + " 24h</span></p>" +
     "<p class='muted'>24h volume $" + fmtVol(t.quoteVol) + " · 1H RSI " + fix1(r.now) + " · Checked " + ago(state.lastCheck) + "</p>" +
     "<div class='chips'>" + tfs + "</div>" +
-    (candles.length ? "<canvas class='chart' id='coin-chart' width='1100' height='320' aria-label='Candle chart for " + esc(sym) + " " + coinTf + "'></canvas>"
-                    : "<div class='empty'>Candles for " + coinTf.toUpperCase() + " are loading…</div>") +
+    (candles.length ? "<div class='chart-wrap'><div class='chart-tools'><span class='muted small'>Drag to pan \u00b7 scroll or pinch to zoom \u00b7 tap/hover for OHLC</span><button type='button' class='chip' id='chart-reset'>Reset view</button></div><canvas class='chart' id='coin-chart' width='1100' height='320' tabindex='0' role='img' aria-label='Interactive candle chart for " + esc(sym) + " " + coinTf + ". Drag to pan, scroll or pinch to zoom, arrow keys pan, plus and minus zoom, 0 resets.'></canvas><div class='chart-tip' id='chart-tip' hidden></div></div>"
+                    : "<div class='empty'>Candles for " + coinTf.toUpperCase() + " are loading\u2026</div>") +
     "<section class='panel' style='margin-top:18px'><h2>Checklists</h2>" + methodHtml + "</section>" +
     "<section class='panel'><h2>Signal history (this session)</h2>" +
     (history ? "<div class='table-wrap'><table><thead><tr><th>Method</th><th>Side</th><th>When</th><th class='num'>Price</th></tr></thead><tbody>" + history + "</tbody></table></div>"
              : "<div class='empty'>No confirmed signal for this coin in this session yet.</div>") + "</section>";
 }
+var chartView = { sym: "", tf: "", count: 90, offset: 0, hover: -1 };
 function drawChart(sym) {
   var cv = document.getElementById("coin-chart");
   if (!cv) return;
-  var candles = (state.candles.get(sym + "|" + coinTf) || []).slice(-90);
-  if (!candles.length) return;
-  var dpr = window.devicePixelRatio || 1;
-  var w = cv.clientWidth || 1100, h = cv.clientHeight || 320;
-  cv.width = w * dpr; cv.height = h * dpr;
-  var ctx = cv.getContext("2d"); ctx.scale(dpr, dpr);
-  var hi = Math.max.apply(null, candles.map(function (c) { return c.h; }));
-  var lo = Math.min.apply(null, candles.map(function (c) { return c.l; }));
-  var pad = (hi - lo) * 0.08 || hi * 0.01; hi += pad; lo -= pad;
-  function y(p) { return h - (p - lo) / (hi - lo) * h; }
-  ctx.strokeStyle = "#25304a"; ctx.fillStyle = "#8a96ad"; ctx.font = "11px system-ui";
-  for (var g = 0; g <= 4; g++) {
-    var price = lo + (hi - lo) * g / 4, yy = y(price);
-    ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(w, yy); ctx.stroke();
-    ctx.fillText(fmtPrice(price), 6, yy - 3);
+  var all = state.candles.get(sym + "|" + coinTf) || [];
+  if (!all.length) return;
+  if (chartView.sym !== sym || chartView.tf !== coinTf) {
+    chartView = { sym: sym, tf: coinTf, count: Math.min(90, all.length), offset: 0, hover: -1 };
   }
-  var step = w / candles.length, bw = Math.max(2, step * 0.62);
-  candles.forEach(function (c, i) {
-    var x = i * step + step / 2, up = c.c >= c.o;
-    ctx.strokeStyle = up ? "#2ee6a6" : "#ff5d6c"; ctx.fillStyle = up ? "#2ee6a6" : "#ff5d6c";
-    ctx.beginPath(); ctx.moveTo(x, y(c.h)); ctx.lineTo(x, y(c.l)); ctx.stroke();
-    var top = y(Math.max(c.o, c.c)), bot = y(Math.min(c.o, c.c));
-    ctx.fillRect(x - bw / 2, top, bw, Math.max(1.5, bot - top));
+  window.__chartView = chartView;
+  function visible() {
+    chartView.count = Math.max(15, Math.min(all.length, Math.round(chartView.count)));
+    chartView.offset = Math.max(0, Math.min(all.length - chartView.count, Math.round(chartView.offset)));
+    var end = all.length - chartView.offset;
+    return all.slice(end - chartView.count, end);
+  }
+  function paint() {
+    var candles = visible();
+    var dpr = window.devicePixelRatio || 1;
+    var w = cv.clientWidth || 1100, h = cv.clientHeight || 320;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = w * dpr; cv.height = h * dpr; }
+    var ctx = cv.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    var axisW = w < 480 ? 62 : 66, timeH = 20, volH = Math.round(h * 0.14);
+    var plotW = w - axisW, plotH = h - timeH - volH;
+    var hi = Math.max.apply(null, candles.map(function (c) { return c.h; }));
+    var lo = Math.min.apply(null, candles.map(function (c) { return c.l; }));
+    var pad = (hi - lo) * 0.08 || hi * 0.01; hi += pad; lo -= pad;
+    function y(p) { return plotH - (p - lo) / (hi - lo) * plotH; }
+    var step = plotW / candles.length, bw = Math.max(1.5, Math.min(18, step * 0.62));
+    var vmax = Math.max.apply(null, candles.map(function (c) { return c.v || 0; })) || 1;
+    ctx.font = "11px system-ui";
+    for (var g = 0; g <= 4; g++) {
+      var price = lo + (hi - lo) * g / 4, yy = y(price);
+      ctx.strokeStyle = "#25304a"; ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
+      ctx.fillStyle = "#8a96ad"; ctx.fillText(fmtPrice(price), plotW + 6, yy + 3);
+    }
+    candles.forEach(function (c, i) {
+      var x = i * step + step / 2, up = c.c >= c.o, col = up ? "#2ee6a6" : "#ff5d6c";
+      ctx.globalAlpha = 0.35; ctx.fillStyle = col;
+      var vh = (c.v || 0) / vmax * volH;
+      ctx.fillRect(x - bw / 2, plotH + volH - vh, bw, vh);
+      ctx.globalAlpha = 1; ctx.strokeStyle = col; ctx.fillStyle = col;
+      ctx.beginPath(); ctx.moveTo(x, y(c.h)); ctx.lineTo(x, y(c.l)); ctx.stroke();
+      var top = y(Math.max(c.o, c.c)), bot = y(Math.min(c.o, c.c));
+      ctx.fillRect(x - bw / 2, top, bw, Math.max(1.5, bot - top));
+      if (i % Math.ceil(candles.length / 5) === 0) {
+        var d = new Date(c.t);
+        var lab = coinTf === "1d" ? d.toLocaleDateString([], { month: "short", day: "numeric" })
+          : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        ctx.fillStyle = "#8a96ad"; ctx.fillText(lab, Math.min(x - 14, plotW - 42), h - 5);
+      }
+    });
+    var last = (state.tickers.get(sym) || {}).price || candles[candles.length - 1].c;
+    if (last >= lo && last <= hi) {
+      var ly = y(last);
+      ctx.strokeStyle = "#ffb454"; ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(plotW, ly); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = "#ffb454"; ctx.fillRect(plotW + 2, ly - 9, axisW - 4, 18);
+      ctx.fillStyle = "#241703"; ctx.font = "bold 11px system-ui";
+      ctx.fillText(fmtPrice(last), plotW + 6, ly + 4); ctx.font = "11px system-ui";
+    }
+    if (chartView.hover >= 0 && chartView.hover < candles.length) {
+      var hc = candles[chartView.hover], hx = chartView.hover * step + step / 2;
+      ctx.strokeStyle = "rgba(232,237,246,.55)"; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(hx, 0); ctx.lineTo(hx, plotH + volH); ctx.stroke(); ctx.setLineDash([]);
+    }
+    chartView._plotW = plotW; chartView._step = step; chartView._candles = candles;
+  }
+  function showTip(clientX) {
+    var tip = document.getElementById("chart-tip");
+    var candles = chartView._candles || visible();
+    var rect = cv.getBoundingClientRect();
+    var idx = Math.floor((clientX - rect.left) / (chartView._step || 1));
+    idx = Math.max(0, Math.min(candles.length - 1, idx));
+    chartView.hover = idx;
+    var c = candles[idx], d = new Date(c.t);
+    var when = d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    var chg = c.o ? (c.c / c.o - 1) * 100 : 0;
+    if (tip) {
+      tip.hidden = false;
+      tip.innerHTML = "<b>" + when + "</b> · " + coinTf.toUpperCase() + "<br>O " + fmtPrice(c.o) + " H " + fmtPrice(c.h) +
+        "<br>L " + fmtPrice(c.l) + " C " + fmtPrice(c.c) + " <span class='" + (chg >= 0 ? "pos" : "neg") + "'>" + fmtPct(chg) + "</span>" +
+        "<br>Vol " + fmtVol(c.v || 0);
+      var tx = (idx * chartView._step) + 14;
+      if (tx > rect.width - 170) tx = Math.max(6, idx * chartView._step - 160);
+      tip.style.left = tx + "px"; tip.style.top = "44px";
+    }
+    paint();
+  }
+  function hideTip() { var tip = document.getElementById("chart-tip"); if (tip) tip.hidden = true; chartView.hover = -1; paint(); }
+  function zoomAt(factor, clientX) {
+    var rect = cv.getBoundingClientRect();
+    var frac = clientX ? Math.max(0, Math.min(1, (clientX - rect.left) / (chartView._plotW || rect.width))) : 0.5;
+    var oldCount = chartView.count;
+    var newCount = Math.max(15, Math.min(all.length, Math.round(oldCount * factor)));
+    var anchorFromRight = chartView.offset + oldCount * (1 - frac);
+    chartView.count = newCount;
+    chartView.offset = Math.round(anchorFromRight - newCount * (1 - frac));
+    paint();
+  }
+  paint();
+  if (cv._bound) return;
+  cv._bound = true;
+  var pointers = new Map(), dragX = 0, dragOffset = 0, pinchDist = 0, pinchCount = 0, moved = false;
+  cv.addEventListener("pointerdown", function (e) {
+    cv.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); window.__chartDragging = true;
+    dragX = e.clientX; dragOffset = chartView.offset; moved = false;
+    if (pointers.size === 2) {
+      var pts = Array.from(pointers.values());
+      pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y); pinchCount = chartView.count;
+    }
   });
+  cv.addEventListener("pointermove", function (e) {
+    if (!pointers.has(e.pointerId)) { if (e.pointerType === "mouse") showTip(e.clientX); return; }
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      var pts = Array.from(pointers.values());
+      var dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (dist > 0 && pinchDist > 0) { chartView.count = pinchCount * pinchDist / dist; moved = true; paint(); }
+      return;
+    }
+    var dx = e.clientX - dragX;
+    if (Math.abs(dx) > 3) moved = true;
+    if (moved) { chartView.offset = dragOffset + Math.round(dx / (chartView._step || 8)); paint(); }
+  });
+  function endPointer(e) {
+    var wasTap = pointers.has(e.pointerId) && !moved && pointers.size === 1;
+    pointers.delete(e.pointerId); if (!pointers.size) window.__chartDragging = false;
+    if (wasTap) showTip(e.clientX);
+  }
+  cv.addEventListener("pointerup", endPointer);
+  cv.addEventListener("pointercancel", endPointer);
+  cv.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse" && !pointers.size) hideTip(); });
+  cv.addEventListener("wheel", function (e) { e.preventDefault(); zoomAt(e.deltaY > 0 ? 1.15 : 0.87, e.clientX); }, { passive: false });
+  cv.addEventListener("dblclick", function () { chartView.count = Math.min(90, all.length); chartView.offset = 0; hideTip(); });
+  cv.addEventListener("keydown", function (e) {
+    var n = Math.max(1, Math.round(chartView.count * 0.1));
+    if (e.key === "ArrowLeft") { chartView.offset += n; paint(); e.preventDefault(); }
+    else if (e.key === "ArrowRight") { chartView.offset -= n; paint(); e.preventDefault(); }
+    else if (e.key === "+" || e.key === "=") { zoomAt(0.8); e.preventDefault(); }
+    else if (e.key === "-" || e.key === "_") { zoomAt(1.25); e.preventDefault(); }
+    else if (e.key === "0") { chartView.count = Math.min(90, all.length); chartView.offset = 0; paint(); e.preventDefault(); }
+  });
+  var reset = document.getElementById("chart-reset");
+  if (reset) reset.addEventListener("click", function () { chartView.count = Math.min(90, all.length); chartView.offset = 0; hideTip(); });
+  if (!window._chartResizeBound) {
+    window._chartResizeBound = true;
+    var rz = null;
+    window.addEventListener("resize", function () { clearTimeout(rz); rz = setTimeout(function () {
+      var r = route(); if (r.name === "coin") drawChart(r.arg.toUpperCase());
+    }, 150); });
+  }
 }
-
 /* ---------- routing / render / init ---------- */
 function route() {
   var hash = (location.hash || "#overview").slice(1);
@@ -845,13 +982,22 @@ function render(force) {
   var active = document.activeElement;
   var typing = active && (active.id === "method-filter" || active.id === "global-search" || /^risk-/.test(active.id || ""));
   if (!force && typing && key === lastRouteKey) { paintLive(); return; }
+  if (!force && typeof document !== "undefined" && (document.hidden || window.__chartDragging)) return;
+  var expandedSyms = [];
+  view.querySelectorAll("[data-expand][aria-expanded='true']").forEach(function (b) { expandedSyms.push(b.getAttribute("data-sym")); });
   lastRouteKey = key;
   document.querySelectorAll("[data-nav]").forEach(function (a) {
-    a.classList.toggle("active", a.getAttribute("data-nav") === r.name || (r.name === "coin" && a.getAttribute("data-nav") === "scanners"));
+    var on = a.getAttribute("data-nav") === r.name || (r.name === "coin" && a.getAttribute("data-nav") === "scanners");
+    a.classList.toggle("active", on);
+    if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   document.querySelectorAll("[data-side]").forEach(function (a) {
-    a.classList.toggle("active", r.name === "method" && a.getAttribute("data-side") === r.arg);
+    var on2 = r.name === "method" && a.getAttribute("data-side") === r.arg;
+    a.classList.toggle("active", on2);
+    if (on2) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
+  var titles = { overview: "Overview", scanners: "Scanners", method: "Scanner", pulse: "Market pulse", risk: "Risk watch", pricing: "Pricing", coin: r.arg.toUpperCase() };
+  document.title = (titles[r.name] || "Overview") + " \u00b7 Alpha-X-trader-s-";
   if (r.name === "scanners") view.innerHTML = viewScanners();
   else if (r.name === "method") view.innerHTML = viewMethod(r.arg);
   else if (r.name === "pulse") view.innerHTML = viewPulse();
@@ -860,6 +1006,12 @@ function render(force) {
   else if (r.name === "coin") { view.innerHTML = viewCoin(r.arg.toUpperCase(), r.query.method); drawChart(r.arg.toUpperCase()); }
   else view.innerHTML = viewOverview();
   bindView(r);
+  if (expandedSyms.length) view.querySelectorAll("[data-expand]").forEach(function (b) {
+    if (expandedSyms.indexOf(b.getAttribute("data-sym")) >= 0) {
+      var panel = b.parentElement.querySelector(".checklist");
+      if (panel) { panel.hidden = false; b.setAttribute("aria-expanded", "true"); }
+    }
+  });
   paintLive();
 }
 function bindView(r) {
@@ -914,24 +1066,58 @@ function bindRisk() {
 }
 function paintLive() {
   if (typeof document === "undefined") return;
+  if (state.wsOn && state.lastWs && Date.now() - state.lastWs > 20000 && ws) { try { ws.close(); } catch (e) {} }
+  var ls = liveState();
   var dot = document.getElementById("live-dot"), txt = document.getElementById("live-text");
-  var stale = Date.now() - state.lastData > 20000 && state.booted;
-  if (dot) dot.classList.toggle("on", state.wsOn && !stale);
-  if (txt) txt.textContent = stale ? "Data stale" : state.wsOn ? "Live market data" : "Reconnecting";
+  if (dot) dot.className = "dot" + (ls.cls ? " " + ls.cls : "");
+  if (txt && txt.textContent !== ls.text) txt.textContent = ls.text;
+  var hd = document.getElementById("hero-dot"), ht = document.getElementById("hero-live-text");
+  if (hd) hd.className = "dot" + (ls.cls ? " " + ls.cls : "");
+  if (ht && ht.textContent !== ls.text) ht.textContent = ls.text;
   METHODS.forEach(function (m) {
     var el = document.getElementById("side-count-" + m.id);
-    if (el) { var c = counts(m.id); el.textContent = c.confirmed + c.ready; }
+    if (el) { var c = counts(m.id); var v = String(c.confirmed + c.ready); if (el.textContent !== v) el.textContent = v; }
   });
   var banner = document.getElementById("banner");
   if (banner) {
-    if (stale) { banner.hidden = false; banner.className = "banner warn"; banner.textContent = "Live data is delayed. Signals below may be old — last data " + ago(state.lastData) + "."; }
-    else banner.hidden = true;
+    if (ls.key === "stale") {
+      var msg = "Live data is delayed. Signals below may be old \u2014 last data " + ago(state.lastTicker || state.lastData) + ".";
+      banner.hidden = false; banner.className = "banner warn";
+      if (banner.textContent !== msg) banner.textContent = msg;
+    } else banner.hidden = true;
   }
 }
 function boot() {
   window.__alphaState = state;
   document.getElementById("year").textContent = new Date().getFullYear();
   if (CFG.aboutUs) { var ab = document.getElementById("footer-about"); ab.hidden = false; ab.textContent = CFG.aboutUs; }
+  var menuBtn = document.getElementById("menu-btn"), sidebar = document.getElementById("sidebar"), backdrop = document.getElementById("drawer-backdrop");
+  function setDrawer(open) {
+    if (!sidebar) return;
+    sidebar.classList.toggle("open", open);
+    if (backdrop) backdrop.hidden = !open;
+    if (menuBtn) { menuBtn.setAttribute("aria-expanded", open ? "true" : "false"); menuBtn.setAttribute("aria-label", open ? "Close menu" : "Open menu"); }
+    document.body.classList.toggle("drawer-open", open);
+    if (window.innerWidth < 1024) { if (open) sidebar.removeAttribute("inert"); else sidebar.setAttribute("inert", ""); }
+    else sidebar.removeAttribute("inert");
+  }
+  window.__setDrawer = setDrawer;
+  if (menuBtn) menuBtn.addEventListener("click", function () { setDrawer(!sidebar.classList.contains("open")); });
+  if (backdrop) backdrop.addEventListener("click", function () { setDrawer(false); if (menuBtn) menuBtn.focus(); });
+  if (sidebar) sidebar.querySelectorAll("a").forEach(function (a) { a.addEventListener("click", function () { setDrawer(false); }); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      var pop = document.getElementById("popup"); if (pop && !pop.hidden) pop.hidden = true;
+      if (sidebar && sidebar.classList.contains("open")) { setDrawer(false); if (menuBtn) menuBtn.focus(); }
+    }
+  });
+  document.addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest("[data-popup-close]")) document.getElementById("popup").hidden = true;
+  });
+  var skip = document.querySelector(".skip");
+  if (skip) skip.addEventListener("click", function (e) { e.preventDefault(); document.getElementById("view").focus(); });
+  window.addEventListener("resize", function () { if (window.innerWidth >= 1024) setDrawer(false); else if (!sidebar.classList.contains("open")) sidebar.setAttribute("inert", ""); });
+  setDrawer(false);
   var bell = document.getElementById("bell-btn");
   bell.addEventListener("click", function () {
     state.alertsOn = !state.alertsOn;
@@ -944,6 +1130,7 @@ function boot() {
     if (!q) return;
     var sym = q.endsWith("USDT") ? q : q + "USDT";
     if (state.universe.has(sym)) { location.hash = "#coin/" + sym; search.value = ""; }
+    else { search.setCustomValidity("Coin not found: " + q); search.reportValidity(); setTimeout(function () { search.setCustomValidity(""); }, 2000); }
   });
   window.addEventListener("hashchange", function () { render(true); window.scrollTo(0, 0); });
   document.addEventListener("keydown", function (e) {
