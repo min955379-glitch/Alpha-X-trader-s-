@@ -1146,8 +1146,7 @@ function buildMessage(u) {
     "Plan: " + u.plan + "\n" +
     "Devices allowed: " + u.devices + "\n" +
     "Start date: " + fmtDate(u.start) + "\n" +
-    "Expiry date: " + fmtDate(u.expiry) + "\n" +
-    "Payment methods: Easypaisa · JazzCash · Bank Transfer\n\n" +
+    "Expiry date: " + fmtDate(u.expiry) + "\n\n" +
     "Please login and keep these details private. For help, contact the owner on WhatsApp.";
 }
 function copyText(text, done) {
