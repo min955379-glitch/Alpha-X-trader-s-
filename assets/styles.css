@@ -129,7 +129,7 @@ th{color:var(--muted);font-size:12.5px;text-transform:uppercase;letter-spacing:.
 .plain-list{margin:8px 0;padding-left:20px;color:var(--muted)}
 .notice{border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin:0 0 18px;background:var(--panel)}
 .notice-amber{border-color:rgba(255,180,84,.45);background:rgba(255,180,84,.08)}
-canvas.chart{width:100%;height:320px;display:block;background:var(--bg-2);border:1px solid var(--line);border-radius:var(--radius)}
+canvas.chart{width:100%;height:380px;display:block;background:var(--bg-2);border:1px solid var(--line);border-radius:var(--radius)}
 .footer{width:min(1180px,94vw);margin:0 auto;padding:22px 0 30px;border-top:1px solid var(--line)}
 .footer-brand{font-weight:800;margin-bottom:6px}
 .footer-links{display:flex;flex-wrap:wrap;gap:4px 16px;margin:10px 0 4px}
@@ -170,7 +170,7 @@ canvas.chart{width:100%;height:320px;display:block;background:var(--bg-2);border
   .brand-name{display:none}
   .live-pill #live-text{display:inline;font-size:12.5px;max-width:104px;overflow:hidden;text-overflow:ellipsis}
   .coin-nums{margin-left:0;text-align:left}
-  canvas.chart{height:250px}
+  canvas.chart{height:310px}
 }
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
@@ -406,7 +406,7 @@ body{font-variant-numeric:tabular-nums}
   .method-tools .tab{padding:8px 11px}
   .zone-nums b{font-size:20px}
   .big-price{font-size:23px}
-  canvas.chart{height:240px}
+  canvas.chart{height:300px}
 }
 @media (max-height:500px) and (max-width:1023px){
   .bottomnav a{min-height:48px;padding:5px 2px 4px}
@@ -422,7 +422,7 @@ body{font-variant-numeric:tabular-nums}
 }
 
 .chart-wrap{position:relative}
-.chart-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:4px 0 10px}
+.chart-tools{display:flex;align-items:center;justify-content:flex-start;gap:12px;flex-wrap:wrap;margin:4px 0 10px}
 canvas.chart{touch-action:none;cursor:grab;width:100%}
 canvas.chart:active{cursor:grabbing}
 .chart-tip{position:absolute;z-index:5;background:rgba(17,23,38,.96);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:12.5px;line-height:1.5;pointer-events:none;box-shadow:var(--shadow);max-width:190px}
@@ -802,4 +802,13 @@ body.admin-modal-open{overflow:hidden}
 .seo-links li a:hover,.seo-links li a:focus-visible{border-color:var(--accent);color:var(--accent)}
 .seo-links p a{color:var(--accent);font-weight:700}
 .seo-note{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--panel);font-size:14px!important}
+
+/* chart upgrade: Binance-like stage, tabular crosshair, indicator toggles */
+.chart-stage{background:var(--bg-2);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+.chart-stage canvas.chart{border:0;border-radius:0;cursor:crosshair;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+.chart-tip{font-variant-numeric:tabular-nums;backdrop-filter:blur(6px)}
+.chart-tools .chip.active{background:var(--accent);color:#06251c;border-color:var(--accent);font-weight:800}
+.chart-live-btn{color:var(--green);border-color:var(--green);font-weight:800}
+.chart-live-btn[hidden]{display:none}
+@media (max-width:560px){.chart-tools{gap:7px}.chart-tools .muted{display:none}}
 

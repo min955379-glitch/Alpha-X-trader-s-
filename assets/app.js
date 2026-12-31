@@ -794,7 +794,7 @@ function updateChartCountdown() {
    the user is panned back, offset shifts so the same candles stay
    on screen (no jump). Reset returns to the live right edge. */
 function anchorChartOffset(sym, tf) {
-  if (typeof chartView !== "undefined" && chartView.sym === sym && chartView.tf === tf && chartView.offset > 0) chartView.offset++;
+  if (typeof chartView !== "undefined" && chartView.sym === sym && chartView.tf === tf && chartView.offset > 0.5) chartView.offset++;
 }
 function mergeCandles(sym, tf, rows) {
   var key = sym + "|" + tf;
@@ -1909,7 +1909,7 @@ function viewCoin(sym, methodId) {
     "<div class='chips'>" + tfs + "</div>" +
     (candles.length ? "<div class='chart-wrap' id='chart-wrap'>" +
       "<div class='chart-fs-head'><span class='chart-fs-title'>" + esc(base(sym)) + "/USDT <b id='chart-fs-price'>" + fmtPrice(t.price) + "</b> <span class='muted' id='chart-fs-tf'>" + coinTf.toUpperCase() + "</span></span><div class='chips chart-fs-tfs'>" + tfs + "</div></div>" +
-      "<div class='chart-tools'><span class='chart-live-tag' id='chart-countdown'>LIVE</span><span class='chart-book' id='chart-book'></span><span class='chart-book' id='chart-history'></span><span class='muted small'>Live chart \u00b7 drag to pan \u00b7 scroll or pinch to zoom \u00b7 drag price/time axis to scale \u00b7 tap/hover for OHLC</span><button type='button' class='chip' id='chart-reset'>Reset view</button></div>" +
+      "<div class='chart-tools'><span class='chart-live-tag' id='chart-countdown'>LIVE</span><span class='chart-book' id='chart-book'></span><span class='chart-book' id='chart-history'></span><button type='button' class='chip' id='chart-ema' aria-pressed='true'>EMA</button><button type='button' class='chip' id='chart-rsi' aria-pressed='false'>RSI</button><button type='button' class='chip chart-live-btn' id='chart-live' hidden>Go live</button><span class='muted small'>Drag pan \u00b7 pinch/scroll zoom \u00b7 axis scale \u00b7 crosshair OHLC</span><button type='button' class='chip' id='chart-reset'>Reset</button></div>" +
       "<div class='chart-stage'><canvas class='chart' id='coin-chart' width='1100' height='320' tabindex='0' role='img' aria-label='Interactive candle chart for " + esc(sym) + " " + coinTf + ". Drag to pan, scroll or pinch to zoom, drag the price or time axis to scale, arrow keys pan, plus and minus zoom, F for full screen, 0 resets.'></canvas><div class='chart-tip' id='chart-tip' hidden></div>" +
       "<button type='button' class='chart-fs-btn' id='chart-fs-btn' title='Full screen' aria-label='Full screen' aria-pressed='false'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M8 3H5a2 2 0 0 0-2 2v3'/><path d='M16 3h3a2 2 0 0 1 2 2v3'/><path d='M8 21H5a2 2 0 0 1-2-2v-3'/><path d='M16 21h3a2 2 0 0 0 2-2v-3'/></svg><span class='chart-fs-label'>Full screen</span></button>" +
       "<button type='button' class='chart-fs-close' id='chart-fs-close' title='Exit full screen' aria-label='Exit full screen' hidden><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><path d='M18 6 6 18'/><path d='m6 6 12 12'/></svg></button>" +
@@ -1984,87 +1984,240 @@ function drawChart(sym) {
   if (!cv) return;
   var all = state.candles.get(sym + "|" + coinTf) || [];
   if (!all.length) return;
+  var prefs = { ema: true, rsi: false };
+  try { var saved = JSON.parse(localStorage.getItem("alphaChartIndV1") || "null"); if (saved) prefs = saved; } catch (e) {}
   if (chartView.sym !== sym || chartView.tf !== coinTf) {
-    chartView = { sym: sym, tf: coinTf, count: Math.min(90, all.length), offset: 0, hover: -1, priceScale: 1 };
+    var keepCount = chartView.sym === sym && chartView.count ? chartView.count : (cv.clientWidth < 560 ? 64 : 92);
+    chartView = { sym: sym, tf: coinTf, count: Math.min(keepCount, Math.max(15, all.length)), offset: 0, hover: -1, hoverY: -1, priceScale: 1, ema: prefs.ema !== false, rsi: !!prefs.rsi, _hi: 0, _lo: 0, _vel: 0, _tCount: 0, _tOffset: -1 };
   }
   window.__chartView = chartView;
-  function visible() {
+  function clampView() {
     all = state.candles.get(sym + "|" + coinTf) || all;
-    chartView.count = Math.max(15, Math.min(all.length, Math.round(chartView.count)));
-    chartView.offset = Math.max(0, Math.min(all.length - chartView.count, Math.round(chartView.offset)));
-    var end = all.length - chartView.offset;
-    return all.slice(end - chartView.count, end);
+    chartView.count = Math.max(12, Math.min(Math.max(12, all.length), chartView.count));
+    chartView.offset = Math.max(0, Math.min(Math.max(0, all.length - chartView.count), chartView.offset));
+  }
+  function visible() {
+    clampView();
+    var endF = all.length - chartView.offset, startF = endF - chartView.count;
+    var startI = Math.max(0, Math.floor(startF)), endI = Math.min(all.length, Math.ceil(endF));
+    chartView._startF = startF; chartView._startI = startI;
+    return all.slice(startI, endI);
+  }
+  function savePrefs() { try { localStorage.setItem("alphaChartIndV1", JSON.stringify({ ema: chartView.ema, rsi: chartView.rsi })); } catch (e) {} }
+  function seriesCache() {
+    var last = all[all.length - 1] || {};
+    var key = all.length + "|" + last.t + "|" + last.c;
+    if (chartView._seriesKey === key) return chartView._series;
+    var closes = all.map(function (c) { return c.c; });
+    chartView._series = { ema20: emaSeries(closes, 20), ema50: emaSeries(closes, 50), rsi: rsiSeries(closes, 14) };
+    chartView._seriesKey = key;
+    return chartView._series;
   }
   function paint() {
     var candles = visible();
-    var dpr = window.devicePixelRatio || 1;
-    var w = cv.clientWidth || 1100, h = cv.clientHeight || 320;
-    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = w * dpr; cv.height = h * dpr; }
+    if (!candles.length) return;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var w = cv.clientWidth || 1100, h = cv.clientHeight || 340;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
     var ctx = cv.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    var axisW = w < 480 ? 62 : 66, timeH = 20, volH = Math.round(h * 0.14);
-    var plotW = w - axisW, plotH = h - timeH - volH;
-    var hi = Math.max.apply(null, candles.map(function (c) { return c.h; }));
-    var lo = Math.min.apply(null, candles.map(function (c) { return c.l; }));
-    var pad = (hi - lo) * 0.08 || hi * 0.01; hi += pad; lo -= pad;
+    var grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, "#121a2c"); grad.addColorStop(1, "#0b0f17");
+    ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+    var hi = -Infinity, lo = Infinity, vmax = 0;
+    candles.forEach(function (c) { if (c.h > hi) hi = c.h; if (c.l < lo) lo = c.l; if ((c.v || 0) > vmax) vmax = c.v || 0; });
+    var pad = (hi - lo) * 0.09 || hi * 0.01; hi += pad; lo -= pad;
     var midP = (hi + lo) / 2, halfP = (hi - lo) / 2 * (chartView.priceScale || 1);
     hi = midP + halfP; lo = midP - halfP;
-    function y(p) { return plotH - (p - lo) / (hi - lo) * plotH; }
-    var step = plotW / candles.length, bw = Math.max(0.6, Math.min(18, step * 0.62));
-    var vmax = Math.max.apply(null, candles.map(function (c) { return c.v || 0; })) || 1;
+    if (!chartView._hi || Math.abs(hi / chartView._hi - 1) > 0.25) { chartView._hi = hi; chartView._lo = lo; }
+    else { chartView._hi += (hi - chartView._hi) * 0.38; chartView._lo += (lo - chartView._lo) * 0.38; }
+    hi = chartView._hi; lo = chartView._lo;
+    if (Math.abs(hi - (midP + halfP)) > (hi - lo) * 0.002) requestPaint();
     ctx.font = "11px system-ui";
-    for (var g = 0; g <= 4; g++) {
-      var price = lo + (hi - lo) * g / 4, yy = y(price);
-      ctx.strokeStyle = "#25304a"; ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
-      ctx.fillStyle = "#8a96ad"; ctx.fillText(fmtPrice(price), plotW + 6, yy + 3);
+    var axisW = Math.max(58, Math.min(86, ctx.measureText(fmtPrice(hi)).width + 18));
+    var timeH = 22, rsiH = chartView.rsi ? Math.max(48, Math.round(h * 0.16)) : 0;
+    var volH = Math.round(h * 0.13), plotW = w - axisW, plotH = h - timeH - volH - rsiH;
+    function y(p) { return plotH - (p - lo) / (hi - lo) * plotH; }
+    var step = plotW / chartView.count, bw = Math.max(1, Math.min(20, step * 0.68));
+    function xOf(localI) { return (chartView._startI + localI - chartView._startF + 0.5) * step; }
+    /* watermark */
+    ctx.save(); ctx.globalAlpha = 0.055; ctx.fillStyle = "#e8edf6";
+    ctx.font = "800 " + Math.max(26, Math.min(54, plotW / 9)) + "px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(base(sym) + "/USDT", plotW / 2, plotH / 2 + 14); ctx.restore(); ctx.textAlign = "left";
+    /* horizontal nice grid */
+    var rawStep = (hi - lo) / 5, mag = Math.pow(10, Math.floor(Math.log10(rawStep || 1)));
+    var norm = rawStep / mag, tick = (norm < 1.5 ? 1 : norm < 3.5 ? 2 : norm < 7.5 ? 5 : 10) * mag;
+    ctx.font = "11px system-ui";
+    for (var price = Math.ceil(lo / tick) * tick; price <= hi; price += tick) {
+      var yy = y(price);
+      ctx.strokeStyle = "rgba(37,48,74,.75)"; ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
+      ctx.fillStyle = "#8a96ad"; ctx.fillText(fmtPrice(price), plotW + 7, yy + 3.5);
     }
+    /* vertical time grid + labels, aligned to global candle index */
+    var labelEvery = Math.max(1, Math.ceil(96 / step)); var lastLabelX = -999;
+    var spanMs = candles.length > 1 ? candles[candles.length - 1].t - candles[0].t : 0;
     candles.forEach(function (c, i) {
-      var x = i * step + step / 2, up = c.c >= c.o, col = up ? "#2ee6a6" : "#ff5d6c";
-      ctx.globalAlpha = 0.35; ctx.fillStyle = col;
-      var vh = (c.v || 0) / vmax * volH;
+      var gi = chartView._startI + i;
+      if (gi % labelEvery !== 0) return;
+      var x = xOf(i); if (x < 0 || x > plotW || x - lastLabelX < 92) return; lastLabelX = x;
+      ctx.strokeStyle = "rgba(37,48,74,.45)"; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, plotH + volH + rsiH); ctx.stroke();
+      var d = new Date(c.t);
+      var lab = coinTf === "1d" || spanMs > 30 * 86400000
+        ? d.toLocaleDateString([], { month: "short", day: "numeric", year: spanMs > 300 * 86400000 ? "2-digit" : undefined })
+        : spanMs > 86400000
+          ? d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      ctx.fillStyle = "#8a96ad";
+      var tw = ctx.measureText(lab).width;
+      ctx.fillText(lab, Math.max(2, Math.min(x - tw / 2, plotW - tw - 2)), h - 6);
+    });
+    /* volume */
+    ctx.strokeStyle = "rgba(37,48,74,.9)"; ctx.beginPath(); ctx.moveTo(0, plotH + 0.5); ctx.lineTo(plotW, plotH + 0.5); ctx.stroke();
+    ctx.fillStyle = "rgba(138,150,173,.8)"; ctx.font = "10px system-ui"; ctx.fillText("VOL", 6, plotH + 12); ctx.font = "11px system-ui";
+    candles.forEach(function (c, i) {
+      var x = xOf(i), up = c.c >= c.o, col = up ? "#2ee6a6" : "#ff5d6c";
+      ctx.globalAlpha = 0.38; ctx.fillStyle = col;
+      var vh = vmax ? (c.v || 0) / vmax * (volH - 4) : 0;
       ctx.fillRect(x - bw / 2, plotH + volH - vh, bw, vh);
-      ctx.globalAlpha = 1; ctx.strokeStyle = col; ctx.fillStyle = col;
+      ctx.globalAlpha = 1;
+    });
+    /* EMA lines */
+    var series = seriesCache();
+    if (chartView.ema) {
+      [["ema20", "#ffb454"], ["ema50", "#2f8cff"]].forEach(function (cfg) {
+        ctx.strokeStyle = cfg[1]; ctx.lineWidth = 1.4; ctx.beginPath(); var started = false;
+        candles.forEach(function (c, i) {
+          var v = series[cfg[0]][chartView._startI + i];
+          if (v === null || v === undefined) return;
+          var x = xOf(i), yy2 = y(v);
+          if (!started) { ctx.moveTo(x, yy2); started = true; } else ctx.lineTo(x, yy2);
+        });
+        ctx.stroke(); ctx.lineWidth = 1;
+      });
+    }
+    /* candles */
+    candles.forEach(function (c, i) {
+      var x = xOf(i); if (x < -step || x > plotW + step) return;
+      var up = c.c >= c.o, col = up ? "#2ee6a6" : "#ff5d6c";
+      ctx.strokeStyle = col; ctx.fillStyle = col;
       ctx.beginPath(); ctx.moveTo(x, y(c.h)); ctx.lineTo(x, y(c.l)); ctx.stroke();
       var top = y(Math.max(c.o, c.c)), bot = y(Math.min(c.o, c.c));
-      ctx.fillRect(x - bw / 2, top, bw, Math.max(1.5, bot - top));
-      if (i % Math.ceil(candles.length / 5) === 0) {
-        var d = new Date(c.t);
-        var spanMs = candles.length > 1 ? candles[candles.length - 1].t - candles[0].t : 0;
-        var lab = coinTf === "1d" || spanMs > 30 * 86400000
-          ? d.toLocaleDateString([], { month: "short", day: "numeric", year: spanMs > 300 * 86400000 ? "2-digit" : undefined })
-          : spanMs > 86400000
-            ? d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-            : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-        ctx.fillStyle = "#8a96ad"; ctx.fillText(lab, Math.min(x - 14, plotW - 58), h - 5);
-      }
+      ctx.fillRect(x - bw / 2, top, bw, Math.max(1.4, bot - top));
     });
-    var last = (state.tickers.get(sym) || {}).price || candles[candles.length - 1].c;
+    /* RSI pane */
+    if (chartView.rsi) {
+      var rTop = plotH + volH;
+      ctx.strokeStyle = "rgba(37,48,74,.9)"; ctx.beginPath(); ctx.moveTo(0, rTop + 0.5); ctx.lineTo(plotW, rTop + 0.5); ctx.stroke();
+      [30, 50, 70].forEach(function (lvl) {
+        var ry = rTop + rsiH - lvl / 100 * rsiH;
+        ctx.strokeStyle = lvl === 50 ? "rgba(37,48,74,.8)" : "rgba(255,180,84,.35)";
+        ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(0, ry); ctx.lineTo(plotW, ry); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = "#8a96ad"; ctx.fillText(String(lvl), plotW + 7, ry + 3.5);
+      });
+      ctx.fillStyle = "#c792ff"; ctx.fillText("RSI 14", 6, rTop + 13);
+      ctx.strokeStyle = "#c792ff"; ctx.lineWidth = 1.4; ctx.beginPath(); var rStarted = false;
+      candles.forEach(function (c, i) {
+        var v = series.rsi[chartView._startI + i];
+        if (v === null || v === undefined) return;
+        var x = xOf(i), ry2 = rTop + rsiH - v / 100 * rsiH;
+        if (!rStarted) { ctx.moveTo(x, ry2); rStarted = true; } else ctx.lineTo(x, ry2);
+      });
+      ctx.stroke(); ctx.lineWidth = 1;
+    }
+    /* last price line + tag + countdown */
+    var lastC = all[all.length - 1];
+    var last = (state.tickers.get(sym) || {}).price || lastC.c;
+    var lastUp = last >= lastC.o, lastCol = lastUp ? "#2ee6a6" : "#ff5d6c";
     if (last >= lo && last <= hi) {
       var ly = y(last);
-      ctx.strokeStyle = "#ffb454"; ctx.setLineDash([5, 4]);
-      ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(plotW, ly); ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle = "#ffb454"; ctx.fillRect(plotW + 2, ly - 9, axisW - 4, 18);
-      ctx.fillStyle = "#241703"; ctx.font = "bold 11px system-ui";
-      ctx.fillText(fmtPrice(last), plotW + 6, ly + 4); ctx.font = "11px system-ui";
+      ctx.strokeStyle = lastCol; ctx.globalAlpha = 0.75; ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(plotW, ly); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+      ctx.fillStyle = lastCol; ctx.fillRect(plotW + 1, ly - 10, axisW - 2, 20);
+      ctx.fillStyle = "#08110d"; ctx.font = "bold 11px system-ui";
+      ctx.fillText(fmtPrice(last), plotW + 6, ly + 4);
+      var remain = Math.max(0, lastC.t + (TF_MS[coinTf] || 3600000) - Date.now());
+      var rs = Math.floor(remain / 1000), rlab = rs >= 3600 ? Math.floor(rs / 3600) + "h " + Math.floor(rs % 3600 / 60) + "m" : rs >= 60 ? Math.floor(rs / 60) + "m " + (rs % 60) + "s" : rs + "s";
+      ctx.font = "10px system-ui"; ctx.fillStyle = "#8a96ad";
+      ctx.fillText(rlab, plotW + 6, Math.min(h - timeH - 3, ly + 23));
+      ctx.font = "11px system-ui";
     }
+    /* legend: hover candle or last candle */
+    var legC = chartView.hover >= 0 && chartView.hover < candles.length ? candles[chartView.hover] : lastC;
+    var legChg = legC.o ? (legC.c / legC.o - 1) * 100 : 0;
+    ctx.font = "11px system-ui";
+    var leg = plotW < 520 ? base(sym) + " " + coinTf.toUpperCase() + "  C " + fmtPrice(legC.c) + "  " + fmtPct(legChg) : base(sym) + "/USDT " + coinTf.toUpperCase() + "  O " + fmtPrice(legC.o) + "  H " + fmtPrice(legC.h) + "  L " + fmtPrice(legC.l) + "  C " + fmtPrice(legC.c) + "  " + fmtPct(legChg);
+    if (chartView.ema && plotW >= 520) {
+      var e20 = series.ema20[chartView._startI + (chartView.hover >= 0 ? chartView.hover : candles.length - 1)];
+      var e50 = series.ema50[chartView._startI + (chartView.hover >= 0 ? chartView.hover : candles.length - 1)];
+      if (e20) leg += "  EMA20 " + fmtPrice(e20);
+      if (e50) leg += "  EMA50 " + fmtPrice(e50);
+    }
+    var legW = Math.min(plotW - 12, ctx.measureText(leg).width + 16);
+    ctx.fillStyle = "rgba(11,15,23,.72)"; ctx.fillRect(6, 6, legW, 22);
+    ctx.fillStyle = legChg >= 0 ? "#2ee6a6" : "#ff5d6c";
+    ctx.save(); ctx.beginPath(); ctx.rect(6, 6, legW, 22); ctx.clip(); ctx.fillText(leg, 14, 21); ctx.restore();
+    /* crosshair magnet: x snaps candle centre, y snaps close */
     if (chartView.hover >= 0 && chartView.hover < candles.length) {
-      var hc = candles[chartView.hover], hx = chartView.hover * step + step / 2;
-      ctx.strokeStyle = "rgba(232,237,246,.55)"; ctx.setLineDash([4, 4]);
-      ctx.beginPath(); ctx.moveTo(hx, 0); ctx.lineTo(hx, plotH + volH); ctx.stroke(); ctx.setLineDash([]);
+      var hc = candles[chartView.hover], hx = xOf(chartView.hover), hy = y(hc.c);
+      ctx.strokeStyle = "rgba(232,237,246,.5)"; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(hx, 0); ctx.lineTo(hx, plotH + volH + rsiH); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, hy); ctx.lineTo(plotW, hy); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = "#1c2438"; ctx.fillRect(plotW + 1, hy - 10, axisW - 2, 20);
+      ctx.strokeStyle = "#8a96ad"; ctx.strokeRect(plotW + 1.5, hy - 9.5, axisW - 3, 19);
+      ctx.fillStyle = "#e8edf6"; ctx.font = "bold 11px system-ui"; ctx.fillText(fmtPrice(hc.c), plotW + 6, hy + 4);
+      var hd = new Date(hc.t);
+      var hlab = hd.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      ctx.font = "10.5px system-ui";
+      var htw = ctx.measureText(hlab).width + 14;
+      var htx = Math.max(2, Math.min(hx - htw / 2, plotW - htw - 2));
+      ctx.fillStyle = "#1c2438"; ctx.fillRect(htx, h - timeH + 1, htw, timeH - 2);
+      ctx.fillStyle = "#e8edf6"; ctx.fillText(hlab, htx + 7, h - 7);
+      ctx.font = "11px system-ui";
     }
     chartView._plotW = plotW; chartView._step = step; chartView._candles = candles;
-    chartView._plotH = plotH; chartView._volH = volH; chartView._axisW = axisW; chartView._timeH = timeH;
+    chartView._plotH = plotH; chartView._volH = volH; chartView._rsiH = rsiH; chartView._axisW = axisW; chartView._timeH = timeH;
+    var liveBtn = document.getElementById("chart-live");
+    if (liveBtn) liveBtn.hidden = chartView.offset < 2;
     maybeLoadOlder(sym, coinTf);
     paintChartHistory(sym, coinTf);
   }
-  function showTip(clientX) {
+  var rafId = 0;
+  function requestPaint() {
+    if (rafId) return;
+    rafId = requestAnimationFrame(function () { rafId = 0; if (cv._api && cv._api.sym === sym && cv._api.tf === coinTf) paint(); });
+  }
+  function animate() {
+    if (chartView._anim) return;
+    chartView._anim = true;
+    var lastTs = performance.now();
+    function frame(ts) {
+      var dt = Math.min(50, ts - lastTs); lastTs = ts;
+      var active = false;
+      if (chartView._tCount > 0 && Math.abs(chartView.count - chartView._tCount) > 0.02) {
+        chartView.count += (chartView._tCount - chartView.count) * Math.min(1, dt / 70); active = true;
+      } else if (chartView._tCount > 0) { chartView.count = chartView._tCount; chartView._tCount = 0; }
+      if (chartView._tOffset >= 0 && Math.abs(chartView.offset - chartView._tOffset) > 0.02) {
+        chartView.offset += (chartView._tOffset - chartView.offset) * Math.min(1, dt / 70); active = true;
+      } else if (chartView._tOffset >= 0) { chartView.offset = chartView._tOffset; chartView._tOffset = -1; }
+      if (Math.abs(chartView._vel) > 0.002) {
+        chartView.offset += chartView._vel * dt;
+        chartView._vel *= Math.pow(0.88, dt / 16.7);
+        if (chartView.offset <= 0 || chartView.offset >= Math.max(0, all.length - chartView.count)) chartView._vel = 0;
+        active = true;
+      }
+      clampView(); paint();
+      if (active && cv._api && cv._api.sym === sym && cv._api.tf === coinTf) requestAnimationFrame(frame);
+      else chartView._anim = false;
+    }
+    requestAnimationFrame(frame);
+  }
+  function showTip(clientX, clientY) {
     var tip = document.getElementById("chart-tip");
     var candles = chartView._candles || visible();
     var rect = cv.getBoundingClientRect();
-    var idx = Math.floor((clientX - rect.left) / (chartView._step || 1));
+    var idx = Math.floor((clientX - rect.left) / (chartView._step || 1) + chartView._startF - chartView._startI);
     idx = Math.max(0, Math.min(candles.length - 1, idx));
-    chartView.hover = idx;
+    chartView.hover = idx; chartView.hoverY = clientY ? clientY - rect.top : -1;
     var c = candles[idx], d = new Date(c.t);
     var when = d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
     var chg = c.o ? (c.c / c.o - 1) * 100 : 0;
@@ -2077,54 +2230,82 @@ function drawChart(sym) {
       if (tx > rect.width - 170) tx = Math.max(6, idx * chartView._step - 160);
       tip.style.left = tx + "px"; tip.style.top = "44px";
     }
-    paint();
+    requestPaint();
   }
-  function hideTip() { var tip = document.getElementById("chart-tip"); if (tip) tip.hidden = true; chartView.hover = -1; paint(); }
-  function zoomAt(factor, clientX) {
+  function hideTip() { var tip = document.getElementById("chart-tip"); if (tip) tip.hidden = true; chartView.hover = -1; requestPaint(); }
+  function zoomAt(factor, clientX, smooth) {
     var rect = cv.getBoundingClientRect();
     var frac = clientX ? Math.max(0, Math.min(1, (clientX - rect.left) / (chartView._plotW || rect.width))) : 0.5;
-    var oldCount = chartView.count;
-    var newCount = Math.max(15, Math.min(all.length, Math.round(oldCount * factor)));
-    var anchorFromRight = chartView.offset + oldCount * (1 - frac);
-    chartView.count = newCount;
-    chartView.offset = Math.round(anchorFromRight - newCount * (1 - frac));
-    paint();
+    var baseCount = chartView._tCount > 0 ? chartView._tCount : chartView.count;
+    var baseOffset = chartView._tOffset >= 0 ? chartView._tOffset : chartView.offset;
+    var newCount = Math.max(12, Math.min(all.length, baseCount * factor));
+    var anchorFromRight = baseOffset + baseCount * (1 - frac);
+    var newOffset = anchorFromRight - newCount * (1 - frac);
+    chartView._vel = 0;
+    if (smooth) { chartView._tCount = newCount; chartView._tOffset = Math.max(0, newOffset); animate(); }
+    else { chartView.count = newCount; chartView.offset = newOffset; chartView._tCount = 0; chartView._tOffset = -1; requestPaint(); }
   }
+  function resetView() {
+    chartView._tCount = Math.min(cv.clientWidth < 560 ? 64 : 92, all.length);
+    chartView._tOffset = 0; chartView.priceScale = 1; chartView._vel = 0; hideTip(); animate();
+  }
+  cv._api = { sym: sym, tf: coinTf, paint: paint, requestPaint: requestPaint, showTip: showTip, hideTip: hideTip, zoomAt: zoomAt, resetView: resetView, animate: animate, all: function () { return all; } };
   paint();
+  ["chart-ema", "chart-rsi"].forEach(function (id) {
+    var btn = document.getElementById(id);
+    if (!btn) return;
+    var key = id === "chart-ema" ? "ema" : "rsi";
+    btn.classList.toggle("active", !!chartView[key]);
+    btn.setAttribute("aria-pressed", chartView[key] ? "true" : "false");
+    if (!btn._bound) { btn._bound = true; btn.addEventListener("click", function () {
+      chartView[key] = !chartView[key]; savePrefs();
+      btn.classList.toggle("active", !!chartView[key]); btn.setAttribute("aria-pressed", chartView[key] ? "true" : "false");
+      if (cv._api) cv._api.requestPaint();
+    }); }
+  });
+  var liveBtn2 = document.getElementById("chart-live");
+  if (liveBtn2 && !liveBtn2._bound) { liveBtn2._bound = true; liveBtn2.addEventListener("click", function () { chartView._tOffset = 0; chartView._vel = 0; if (cv._api) cv._api.animate(); }); }
   var fsBtn = document.getElementById("chart-fs-btn"), fsClose = document.getElementById("chart-fs-close");
   if (fsBtn && !fsBtn._bound) { fsBtn._bound = true; fsBtn.addEventListener("click", function () { toggleChartFs(); }); }
   if (fsClose && !fsClose._bound) { fsClose._bound = true; fsClose.addEventListener("click", function () { exitChartFs(false); }); }
   if (chartFsActive()) syncChartFs();
   if (cv._bound) return;
   cv._bound = true;
-  var pointers = new Map(), dragX = 0, dragY = 0, dragOffset = 0, pinchDist = 0, pinchCount = 0, moved = false;
+  var pointers = new Map(), dragX = 0, dragY = 0, dragOffset = 0, moved = false;
   var dragMode = "pan", startScale = 1, startCount = 90;
+  var pinchDist = 0, pinchCount = 0, pinchOffset = 0, pinchMidX = 0, pinchFrac = 0.5;
+  var velSamples = [];
   function zoneOf(e) {
     var rect = cv.getBoundingClientRect();
     var x = e.clientX - rect.left, y = e.clientY - rect.top;
     if (x > (chartView._plotW || rect.width - 66)) return "price";
-    if (y > (chartView._plotH || 0) + (chartView._volH || 0)) return "time";
+    if (y > (chartView._plotH || 0) + (chartView._volH || 0) + (chartView._rsiH || 0)) return "time";
     return "pan";
-  }
-  function resetChartView() {
-    chartView.count = Math.min(90, all.length); chartView.offset = 0; chartView.priceScale = 1; hideTip();
   }
   cv.addEventListener("pointerdown", function (e) {
     try { cv.setPointerCapture(e.pointerId); } catch (err) {}
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); window.__chartDragging = true;
+    chartView._vel = 0; chartView._tCount = 0; chartView._tOffset = -1;
     dragX = e.clientX; dragY = e.clientY; dragOffset = chartView.offset; moved = false;
     dragMode = zoneOf(e); startScale = chartView.priceScale || 1; startCount = chartView.count;
+    velSamples = [{ x: e.clientX, t: performance.now() }];
     if (pointers.size === 2) {
       var pts = Array.from(pointers.values());
-      pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y); pinchCount = chartView.count;
+      pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      pinchCount = chartView.count; pinchOffset = chartView.offset;
+      pinchMidX = (pts[0].x + pts[1].x) / 2;
+      var rect = cv.getBoundingClientRect();
+      pinchFrac = Math.max(0, Math.min(1, (pinchMidX - rect.left) / (chartView._plotW || rect.width)));
+      moved = true;
     }
   });
   cv.addEventListener("pointermove", function (e) {
+    var api = cv._api; if (!api) return;
     if (!pointers.has(e.pointerId)) {
       if (e.pointerType === "mouse") {
         var z = zoneOf(e);
-        cv.style.cursor = z === "price" ? "ns-resize" : z === "time" ? "ew-resize" : "grab";
-        if (z === "pan") showTip(e.clientX); else if (chartView.hover >= 0) hideTip();
+        cv.style.cursor = z === "price" ? "ns-resize" : z === "time" ? "ew-resize" : "crosshair";
+        if (z === "pan") api.showTip(e.clientX, e.clientY); else if (chartView.hover >= 0) api.hideTip();
       }
       return;
     }
@@ -2132,69 +2313,93 @@ function drawChart(sym) {
     if (pointers.size === 2) {
       var pts = Array.from(pointers.values());
       var dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      if (dist > 0 && pinchDist > 0) { chartView.count = pinchCount * pinchDist / dist; moved = true; paint(); }
+      var midX = (pts[0].x + pts[1].x) / 2;
+      if (dist > 0 && pinchDist > 0) {
+        var newCount = Math.max(12, Math.min(api.all().length, pinchCount * pinchDist / dist));
+        var anchorFromRight = pinchOffset + pinchCount * (1 - pinchFrac);
+        chartView.count = newCount;
+        chartView.offset = anchorFromRight - newCount * (1 - pinchFrac) + (midX - pinchMidX) / (chartView._step || 8);
+        moved = true; api.requestPaint();
+      }
       return;
     }
     var dx = e.clientX - dragX, dy = e.clientY - dragY;
     if (dragMode === "price") {
-      if (Math.abs(dy) > 3) moved = true;
-      if (moved) { chartView.priceScale = Math.max(0.15, Math.min(6, startScale * Math.exp(dy / 160))); paint(); }
+      if (Math.abs(dy) > 2) moved = true;
+      if (moved) { chartView.priceScale = Math.max(0.15, Math.min(6, startScale * Math.exp(dy / 160))); api.requestPaint(); }
       return;
     }
     if (dragMode === "time") {
-      if (Math.abs(dx) > 3) moved = true;
-      if (moved) { chartView.count = startCount * Math.exp(-dx / 220); paint(); }
+      if (Math.abs(dx) > 2) moved = true;
+      if (moved) { chartView.count = startCount * Math.exp(-dx / 220); api.requestPaint(); }
       return;
     }
-    if (Math.abs(dx) > 3) moved = true;
-    if (moved) { chartView.offset = dragOffset + Math.round(dx / (chartView._step || 8)); paint(); }
+    if (Math.abs(dx) > 2) moved = true;
+    if (moved) {
+      chartView.offset = dragOffset + dx / (chartView._step || 8);
+      velSamples.push({ x: e.clientX, t: performance.now() });
+      if (velSamples.length > 6) velSamples.shift();
+      api.requestPaint();
+    }
   });
   function endPointer(e) {
+    var api = cv._api;
     var wasTap = pointers.has(e.pointerId) && !moved && pointers.size === 1 && dragMode === "pan";
+    var wasPan = pointers.has(e.pointerId) && moved && pointers.size === 1 && dragMode === "pan";
     pointers.delete(e.pointerId); if (!pointers.size) window.__chartDragging = false;
-    if (wasTap) showTip(e.clientX);
+    if (wasTap && api) api.showTip(e.clientX, e.clientY);
+    if (wasPan && velSamples.length >= 2) {
+      var a = velSamples[0], b = velSamples[velSamples.length - 1];
+      var dt = b.t - a.t;
+      if (dt > 16 && dt < 220) {
+        chartView._vel = Math.max(-0.03, Math.min(0.03, (b.x - a.x) / dt / (chartView._step || 8)));
+        if (Math.abs(chartView._vel) > 0.004 && api) api.animate();
+      }
+    }
+    velSamples = [];
   }
   cv.addEventListener("pointerup", endPointer);
   cv.addEventListener("pointercancel", endPointer);
-  cv.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse" && !pointers.size) hideTip(); });
+  cv.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse" && !pointers.size && cv._api) cv._api.hideTip(); });
   cv.addEventListener("wheel", function (e) {
     e.preventDefault();
+    var api = cv._api; if (!api) return;
     if (zoneOf(e) === "price") {
-      chartView.priceScale = Math.max(0.15, Math.min(6, (chartView.priceScale || 1) * (e.deltaY > 0 ? 1.12 : 0.89)));
-      paint();
-    } else zoomAt(e.deltaY > 0 ? 1.15 : 0.87, e.clientX);
+      chartView.priceScale = Math.max(0.15, Math.min(6, (chartView.priceScale || 1) * Math.exp(e.deltaY * 0.0012)));
+      api.requestPaint();
+    } else api.zoomAt(Math.exp(e.deltaY * 0.0012), e.clientX, true);
   }, { passive: false });
   cv.addEventListener("dblclick", function (e) {
+    var api = cv._api; if (!api) return;
     var z = zoneOf(e);
-    if (z === "price") { chartView.priceScale = 1; paint(); }
-    else if (z === "time") { chartView.count = Math.min(90, all.length); chartView.offset = 0; paint(); }
-    else resetChartView();
+    if (z === "price") { chartView.priceScale = 1; api.requestPaint(); }
+    else if (z === "time") { chartView._tCount = Math.min(92, api.all().length); chartView._tOffset = 0; api.animate(); }
+    else api.resetView();
   });
   cv.addEventListener("keydown", function (e) {
-    var n = Math.max(1, Math.round(chartView.count * 0.1));
-    if (e.key === "ArrowLeft") { chartView.offset += n; paint(); e.preventDefault(); }
-    else if (e.key === "ArrowRight") { chartView.offset -= n; paint(); e.preventDefault(); }
-    else if (e.key === "+" || e.key === "=") { zoomAt(0.8); e.preventDefault(); }
-    else if (e.key === "-" || e.key === "_") { zoomAt(1.25); e.preventDefault(); }
-    else if (e.key === "ArrowUp") { chartView.priceScale = Math.max(0.15, (chartView.priceScale || 1) * 0.9); paint(); e.preventDefault(); }
-    else if (e.key === "ArrowDown") { chartView.priceScale = Math.min(6, (chartView.priceScale || 1) * 1.11); paint(); e.preventDefault(); }
+    var api = cv._api; if (!api) return;
+    var n = Math.max(1, chartView.count * 0.1);
+    if (e.key === "ArrowLeft") { chartView._tOffset = chartView.offset + n; api.animate(); e.preventDefault(); }
+    else if (e.key === "ArrowRight") { chartView._tOffset = Math.max(0, chartView.offset - n); api.animate(); e.preventDefault(); }
+    else if (e.key === "+" || e.key === "=") { api.zoomAt(0.8, null, true); e.preventDefault(); }
+    else if (e.key === "-" || e.key === "_") { api.zoomAt(1.25, null, true); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { chartView.priceScale = Math.max(0.15, (chartView.priceScale || 1) * 0.9); api.requestPaint(); e.preventDefault(); }
+    else if (e.key === "ArrowDown") { chartView.priceScale = Math.min(6, (chartView.priceScale || 1) * 1.11); api.requestPaint(); e.preventDefault(); }
     else if (e.key === "f" || e.key === "F") { toggleChartFs(); e.preventDefault(); }
-    else if (e.key === "0") { resetChartView(); e.preventDefault(); }
+    else if (e.key === "0") { api.resetView(); e.preventDefault(); }
   });
   var reset = document.getElementById("chart-reset");
-  if (reset) reset.addEventListener("click", resetChartView);
+  if (reset && !reset._bound) { reset._bound = true; reset.addEventListener("click", function () { if (cv._api) cv._api.resetView(); }); }
   if (!window._chartResizeBound) {
     window._chartResizeBound = true;
     var rz = null, lastRzW = window.innerWidth, lastRzH = window.innerHeight;
     window.addEventListener("resize", function () {
       var w2 = window.innerWidth, h2 = window.innerHeight;
-      /* mobile URL-bar show/hide changes height only: in fullscreen
-         ignore that jitter so the chart never jumps up/down */
       if (chartFsActive() && w2 === lastRzW && Math.abs(h2 - lastRzH) < 90) { lastRzH = h2; return; }
       lastRzW = w2; lastRzH = h2;
       clearTimeout(rz); rz = setTimeout(function () {
         var r = route(); if (r.name === "coin") drawChart(r.arg.toUpperCase());
-      }, 150);
+      }, 120);
     });
   }
 }
