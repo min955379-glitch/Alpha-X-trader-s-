@@ -15,7 +15,9 @@
     ] },
     { "source": "/assets/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }] },
     { "source": "/(robots.txt|sitemap.xml|manifest.webmanifest)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=3600, stale-while-revalidate=86400" }] },
-    { "source": "/index.html", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] },
+    { "source": "/(index.html|)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] },
+    { "source": "/(scanners|market-pulse|risk-watch|pricing)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] },
+    { "source": "/methods/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] },
     { "source": "/saad-owner-portal-8k4m", "headers": [
       { "key": "Cache-Control", "value": "no-store, private" },
       { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
@@ -26,11 +28,11 @@
     { "source": "/assets/og-image.png", "destination": "/api/og-image" },
     { "source": "/assets/icon-192.png", "destination": "/api/icon-192" },
     { "source": "/assets/icon-512.png", "destination": "/api/icon-512" },
-    { "source": "/scanners", "destination": "/index.html" },
-    { "source": "/methods/:slug", "destination": "/index.html" },
-    { "source": "/market-pulse", "destination": "/index.html" },
-    { "source": "/risk-watch", "destination": "/index.html" },
-    { "source": "/pricing", "destination": "/index.html" },
+    { "source": "/scanners", "destination": "/scanners/index.html" },
+    { "source": "/methods/:slug", "destination": "/methods/:slug/index.html" },
+    { "source": "/market-pulse", "destination": "/market-pulse/index.html" },
+    { "source": "/risk-watch", "destination": "/risk-watch/index.html" },
+    { "source": "/pricing", "destination": "/pricing/index.html" },
     { "source": "/coins/:symbol", "destination": "/index.html" }
   ]
 }

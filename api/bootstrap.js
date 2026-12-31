@@ -114,7 +114,8 @@ module.exports = async function handler(req, res) {
     var etag = '"' + payload.ts + "-" + payload.count + "-" + payload.deepCount + '"';
     res.setHeader("Cache-Control", "public, s-maxage=15, stale-while-revalidate=30");
     res.setHeader("ETag", etag);
-    if (req.headers && req.headers["if-none-match"] === etag) {
+    var inm = req.headers && req.headers["if-none-match"];
+    if (inm && String(inm).replace(/^W\//, "") === etag) {
       res.statusCode = 304;
       res.end();
       return;

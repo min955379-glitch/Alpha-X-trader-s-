@@ -791,3 +791,15 @@ body.admin-modal-open{overflow:hidden}
 .notif-scope-label{margin:10px 0 4px;padding:8px 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel-2);color:var(--accent);font-size:13px;font-weight:800;text-align:center}
 .toast-scope{margin:0 0 6px}
 
+/* Phase-2 prerendered SEO content (replaced by live app after boot) */
+.seo-prerender{max-width:860px;margin:0 auto;padding:28px 18px 40px;min-height:70vh}
+.seo-prerender h1{font-size:clamp(28px,4.5vw,44px);line-height:1.12;margin:0 0 16px;letter-spacing:-.02em}
+.seo-prerender h2{font-size:22px;margin:28px 0 10px}
+.seo-prerender h3{font-size:17px;margin:20px 0 6px}
+.seo-prerender p{color:#c3cddd;font-size:16px;line-height:1.65;margin:0 0 14px}
+.seo-links ul{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px}
+.seo-links li a{display:flex;align-items:center;min-height:44px;padding:8px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);text-decoration:none;font-weight:700}
+.seo-links li a:hover,.seo-links li a:focus-visible{border-color:var(--accent);color:var(--accent)}
+.seo-links p a{color:var(--accent);font-weight:700}
+.seo-note{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--panel);font-size:14px!important}
+
