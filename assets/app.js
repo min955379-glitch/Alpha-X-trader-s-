@@ -1105,10 +1105,11 @@ function fetchBootstrap() {
   }).then(function (p) { if (timer) clearTimeout(timer); return p; });
 }
 /* ---------- bell notification centre + compact toasts ----------
-   Ibrahim: popups ON by default; toggle inside bell. Mobile shows
-   exactly ONE popup at a time (newest replaces the previous in the
-   same slot, small screen never blocked by a stack); desktop keeps
-   max 3 stacked. Full history collects in the bell, newest on top.
+   Ibrahim: popups ON by default; toggle inside bell. Mobile is fine
+   as-is: exactly ONE popup bottom-left. Laptop/desktop (>=1024):
+   ONE small popup directly under the bell, newest slides in over
+   the previous while it fades out; no stack, screen never blocked.
+   Full history collects in the bell, newest on top.
    The "+N more in notifications" banner shows only for the first
    burst after the website is opened, never again that session. */
 var TOAST_TTL = 15000;
@@ -1128,7 +1129,11 @@ function setPopups(on) {
 }
 function toastLimit() {
   var w = (typeof window !== "undefined" && window.innerWidth) || 1366;
-  return w < 640 ? 1 : 3; /* mobile: one popup only */
+  return (w < 640 || w >= 1024) ? 1 : 3; /* mobile + laptop/desktop: one popup only */
+}
+function toastTtl() {
+  var w = (typeof window !== "undefined" && window.innerWidth) || 1366;
+  return w >= 1024 ? 9000 : TOAST_TTL; /* desktop 9s; mobile unchanged */
 }
 function moreBannerAllowed() {
   return !state.moreBannerDone && (state.moreBannerShown || Date.now() <= state.moreBannerUntil);
@@ -1151,17 +1156,23 @@ function renderToastStack() {
   var stack = toastStackEl(); if (!stack) return;
   if (!state.popupsOn) { stack.innerHTML = ""; stack.hidden = true; updateWaFloat(); return; }
   placeToastStack();
+  var prevToast = stack.querySelector(".signal-toast:not(.leaving)");
+  var prevId = prevToast ? prevToast.getAttribute("data-toast-id") : null;
   var limit = toastLimit();
   var queued = limit === 1 ? state.moreQueued : Math.max(0, state.signalToasts.length - limit);
+  var deskToast = window.innerWidth >= 1024; /* compact main info only */
   var html = state.signalToasts.slice(0, limit).map(function (t) {
     var early = t.kind === "early";
+    var title = deskToast
+      ? esc(base(t.sym)) + (early ? " BUY forming" : " BUY")
+      : (early ? "EARLY \u2014 " + esc(base(t.sym)) + " BUY forming (not confirmed)" : "New signal: " + esc(base(t.sym)) + " BUY");
     return "<div class='signal-toast" + (early ? " early" : "") +
       "' role='alert' data-toast-id='" + t.id + "'>" +
-      "<div class='signal-toast-main'><b>" + (early ? "EARLY \u2014 " + esc(base(t.sym)) + " BUY forming (not confirmed)" : "New signal: " + esc(base(t.sym)) + " BUY") + "</b>" +
+      "<div class='signal-toast-main'><b>" + title + "</b>" +
       "<span class='signal-toast-meta'>" + esc(t.method) + " \u00b7 " + fmtPrice(t.price) +
       " \u00b7 <span data-toast-ago='" + t.id + "'>" + ago(t.time) + "</span></span></div>" +
       "<div class='signal-toast-actions'><a class='btn btn-primary' href='#coin/" + esc(t.sym) +
-      "' data-toast-open='" + t.id + "'>Open " + esc(base(t.sym)) + "</a>" +
+      "' data-toast-open='" + t.id + "'>" + (deskToast ? "Open" : "Open " + esc(base(t.sym))) + "</a>" +
       "<button type='button' class='signal-toast-close' data-toast-close='" + t.id +
       "' aria-label='Close " + esc(base(t.sym)) + " signal' title='Close'>\u00d7</button></div></div>";
   }).join("");
@@ -1171,6 +1182,18 @@ function renderToastStack() {
       " more in notifications \u2014 tap bell</button>";
   }
   stack.innerHTML = html;
+  /* Desktop slide-replace: previous card fades out slowly under the
+     new one sliding in over it. Mobile render is untouched. */
+  var nextToast = stack.querySelector(".signal-toast");
+  if (prevToast && nextToast && window.innerWidth >= 1024 &&
+      prevId !== nextToast.getAttribute("data-toast-id")) {
+    var ghost = prevToast.cloneNode(true);
+    ghost.classList.add("leaving");
+    ghost.removeAttribute("data-toast-id");
+    ghost.setAttribute("aria-hidden", "true");
+    stack.appendChild(ghost);
+    setTimeout(function () { if (ghost.parentElement) ghost.remove(); }, 500);
+  }
   stack.hidden = state.signalToasts.length === 0 || state.notifPanelOpen;
   updateWaFloat();
 }
@@ -1247,7 +1270,7 @@ function renderNotifPanel() {
   }
   var popHint = panel.querySelector("[data-popups-hint]");
   if (popHint) popHint.textContent = state.popupsOn ?
-    "Popups on: new signals show on screen (one at a time on mobile). Cross closes the popup." :
+    "Popups on: one small signal at a time under the bell. Cross closes the popup." :
     "Popups off: no popups on screen. Signals collect silently here in the bell.";
   var sound = panel.querySelector("[data-alerts-toggle]");
   if (sound) {
@@ -1315,9 +1338,9 @@ function notifySignal(sym, side, method, price, kind) {
   if (!dupe) {
     if (state.popupsOn) {
     var toast = { id: ++state.toastSeq, key: key, sym: sym, side: "BUY", kind: kind, method: method,
-      price: price, time: now, remaining: TOAST_TTL, paused: false, timer: null, armedAt: now };
+      price: price, time: now, remaining: toastTtl(), paused: false, timer: null, armedAt: now };
     if (toastLimit() === 1) {
-      /* mobile single slot: newest replaces previous popup */
+      /* single slot: newest replaces previous popup */
       if (state.signalToasts.length && moreBannerAllowed()) state.moreQueued++;
       state.signalToasts.forEach(function (t) { if (t.timer) clearTimeout(t.timer); });
       state.signalToasts = [toast];
@@ -1515,7 +1538,7 @@ function viewOverview() {
     "<section class='panel' style='margin-top:18px'><h2>Latest confirmed signals</h2>" +
     (latest ? "<div class='table-wrap'><table><thead><tr><th>Coin</th><th>Side</th><th>Method</th><th>When</th><th class='num'>Signal price</th><th class='num'>Since</th></tr></thead><tbody>" + latest + "</tbody></table></div>"
             : "<div class='empty'>No confirmed signal yet in this session. New confirmed coins will appear here and pop up on screen.</div>") +
-    "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>Spot BUY signals only \u2014 in spot you buy first and exit after profit, so there are no futures-style short signals. EARLY \u201cBUY forming\u201d alerts warn one tick before confirmation; confirmed BUY alerts fire on the live candle, without waiting for it to close. Signal popups are on by default (one at a time on mobile, newest replaces the previous); every alert also collects in the bell notifications (newest on top). Turn popups, sound or desktop alerts off or on inside the bell panel. No Telegram alerts.</p></section>";
+    "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>Spot BUY signals only \u2014 in spot you buy first and exit after profit, so there are no futures-style short signals. EARLY \u201cBUY forming\u201d alerts warn one tick before confirmation; confirmed BUY alerts fire on the live candle, without waiting for it to close. Signal popups are on by default (one at a time, newest replaces the previous); every alert also collects in the bell notifications (newest on top). Turn popups, sound or desktop alerts off or on inside the bell panel. No Telegram alerts.</p></section>";
 }
 function viewScanners() {
   return "<h1 class='page-title'>Scanners</h1><p class='lead'>Spot BUY scanners only. Each scanner checks coins live on the forming candle as Binance streams update \u2014 no waiting for candle close. Coins that pass every rule are confirmed BUY; coins one tick away show as BUY forming, so you can prepare early.</p>" +

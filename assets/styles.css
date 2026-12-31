@@ -13,6 +13,17 @@ body{margin:0;background:radial-gradient(1200px 600px at 80% -10%,rgba(47,140,25
 a{color:inherit;text-decoration:none}
 button,input,select,textarea{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* ---- theme scrollbars: dark track, accent gradient thumb ---- */
+@supports not selector(::-webkit-scrollbar){html,*{scrollbar-color:var(--accent) var(--bg);scrollbar-width:thin}}
+*::-webkit-scrollbar{width:11px;height:11px}
+*::-webkit-scrollbar-track{background:linear-gradient(180deg,var(--bg),var(--bg-2));border-radius:999px}
+*::-webkit-scrollbar-thumb{background:linear-gradient(180deg,var(--accent),var(--accent-2));border:2px solid var(--bg);border-radius:999px;min-height:44px}
+*::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,var(--green),#57a7ff)}
+*::-webkit-scrollbar-thumb:active{background:linear-gradient(180deg,#57a7ff,var(--accent))}
+*::-webkit-scrollbar-corner{background:var(--bg)}
+.sidebar::-webkit-scrollbar,.notif-list::-webkit-scrollbar{width:10px}
+.sidebar::-webkit-scrollbar-track{background:var(--bg-2)}
+.sidebar::-webkit-scrollbar-thumb{border-color:var(--bg-2)}
 .skip{position:absolute;left:-999px;top:0;background:var(--panel-2);padding:8px 14px;z-index:99}
 .skip:focus{left:8px;top:8px}
 .muted{color:var(--muted)} .small{font-size:13px} .pos{color:var(--green)} .neg{color:var(--red)}
@@ -477,9 +488,9 @@ body.chart-fs-open{overscroll-behavior:none}
 .notif-item .signal-toast-meta{display:block}
 .notif-item-actions{display:flex;align-items:center;gap:8px;margin-top:7px}
 .notif-item-actions .btn{min-height:40px;display:inline-flex;align-items:center;padding:7px 13px}
-/* Client: signal popups LEFT side, small/compact, right content clear.
-   Desktop sits just right of the sidebar (234px, 212px at 1024-1279)
-   so sidebar nav stays visible; mobile single toast bottom-left. */
+/* Mobile/tablet: single/stack toast bottom-left (mobile unchanged).
+   Laptop/desktop (>=1024) overrides below: one small card attached
+   directly under the bell, top-right. */
 .signal-stack{position:fixed;left:calc(16px + env(safe-area-inset-left));bottom:calc(84px + env(safe-area-inset-bottom));z-index:96;width:min(320px,calc(100vw - 24px));display:flex;flex-direction:column;gap:6px;padding:2px;pointer-events:none}
 .signal-stack[hidden]{display:none}
 .signal-stack>*{pointer-events:auto}
@@ -498,10 +509,29 @@ body.chart-fs-open{overscroll-behavior:none}
 @keyframes toast-in{from{opacity:0;transform:translateX(-10px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.signal-toast{animation:none}}
 @media (min-width:1024px){
-  .signal-stack{left:calc(250px + env(safe-area-inset-left));bottom:calc(20px + env(safe-area-inset-bottom))}
+  /* Attached under the bell: topbar is ~71px tall, bell at far right
+     (34px page padding). Small card, main info only, no empty space. */
+  .signal-stack{left:auto;right:calc(28px + env(safe-area-inset-right));top:calc(74px + env(safe-area-inset-top));bottom:auto;width:292px;gap:5px}
+  .signal-stack::before{content:"";position:absolute;top:-5px;right:26px;width:10px;height:10px;background:rgba(28,36,56,.97);border-left:1px solid var(--accent);border-top:1px solid var(--accent);transform:rotate(45deg);z-index:2}
+  .signal-toast{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:8px;min-height:64px;padding:8px 8px 8px 12px;border-radius:14px;box-shadow:inset 3px 0 0 var(--accent),var(--shadow);animation:toast-in-bell .34s cubic-bezier(.2,.9,.25,1)}
+  .signal-toast.early{box-shadow:inset 3px 0 0 var(--amber),var(--shadow)}
+  .signal-toast-main{min-width:0}
+  .signal-toast b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .signal-toast-meta{font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .signal-toast-actions{margin-top:0;gap:5px}
+  .signal-toast-actions .btn{min-height:32px;padding:4px 10px;font-size:12px;border-radius:9px;white-space:nowrap}
+  .signal-toast-close{width:32px;height:32px;min-width:32px;font-size:18px;border-radius:9px}
+  .signal-toast.leaving{position:absolute;top:2px;left:2px;right:2px;z-index:0;pointer-events:none;animation:toast-out-bell .48s ease forwards}
+  .signal-more{min-height:28px;padding:4px 10px;font-size:11.5px;text-align:right;border-radius:9px}
+  @keyframes toast-in-bell{from{opacity:0;transform:translate(16px,-10px) scale(.97)}to{opacity:1;transform:none}}
+  @keyframes toast-out-bell{from{opacity:1;transform:none}to{opacity:0;transform:translateY(8px) scale(.98)}}
 }
 @media (min-width:1024px) and (max-width:1279px){
-  .signal-stack{left:calc(228px + env(safe-area-inset-left))}
+  .signal-stack{right:calc(16px + env(safe-area-inset-right))}
+}
+@media (min-width:1024px) and (prefers-reduced-motion:reduce){
+  .signal-toast{animation:none}
+  .signal-toast.leaving{display:none}
 }
 @media (max-width:599px){
   .notif-panel{left:12px;right:12px;top:calc(60px + env(safe-area-inset-top));width:auto;max-height:min(72dvh,calc(100dvh - 150px))}
@@ -513,7 +543,11 @@ body.chart-fs-open{overscroll-behavior:none}
   .notif-panel{max-height:calc(100dvh - 76px)}
 }
 /* compact toasts inside fullscreen chart container */
-.chart-wrap .signal-stack{position:absolute;left:12px;right:auto;bottom:64px;z-index:20;width:min(300px,calc(100% - 24px))}
+.chart-wrap .signal-stack{position:absolute;left:12px;right:auto;top:auto;bottom:64px;z-index:20;width:min(300px,calc(100% - 24px))}
+@media (min-width:1024px){
+  .chart-wrap .signal-stack{left:auto;right:12px;top:12px;bottom:auto;width:292px}
+  .chart-wrap .signal-stack::before{display:none}
+}
 @media (max-width:599px){
   .chart-wrap .signal-stack{left:10px;right:auto;width:min(92vw,340px);bottom:58px}
 }
