@@ -2209,6 +2209,7 @@ function cleanRoute() {
   if (seg[0] === "market-pulse") return { name: "pulse", arg: "", query: {} };
   if (seg[0] === "risk-watch") return { name: "risk", arg: "", query: {} };
   if (seg[0] === "pricing") return { name: "pricing", arg: "", query: {} };
+  if (seg[0] === "guides") return { name: "guide", arg: seg[1] || "", query: {} };
   if (seg[0] === "coins" && seg[1]) return { name: "coin", arg: decodeURIComponent(seg[1]).toUpperCase(), query: {} };
   return { name: "overview", arg: "", query: {} };
 }
@@ -2230,6 +2231,7 @@ function seoForRoute(r) {
   if (r.name === "pricing") return { title: "Pricing in Pakistan | Alpha-X-trader-s-", desc: "Alpha-X-trader-s- plans in Pakistan: PKR 1,499 monthly, PKR 3,999 for 3 months, PKR 7,999 for 6 months. Easypaisa, JazzCash and Bank Transfer.", url: base + "/pricing" };
   if (r.name === "pulse") return { title: "Crypto Market Pulse & RSI Extremes | Alpha-X-trader-s-", desc: "Live crypto market pulse: highest and lowest 1H RSI, Binance top movers and coins one tick away from a spot BUY signal.", url: base + "/market-pulse" };
   if (r.name === "risk") return { title: "Crypto Position Size Calculator | Alpha-X-trader-s-", desc: "Simple crypto position-size and risk calculator. Educational tool, not financial advice.", url: base + "/risk-watch" };
+  if (r.name === "guide") return { title: document.title, desc: (document.querySelector("meta[name='description']") || {}).content || "", url: base + location.pathname };
   if (r.name === "coin") return { title: r.arg.toUpperCase() + " Live Chart & Scanner Checklists | Alpha-X-trader-s-", desc: "Live " + r.arg.toUpperCase() + " Binance chart, RSI and 8 spot BUY scanner checklists with halal-screened status.", url: base + "/coins/" + r.arg.toUpperCase() };
   return { title: "Alpha-X-trader-s- | Live Binance Spot Coin Scanner & Halal Filter", desc: "Alpha-X-trader-s- is a live Binance spot BUY coin scanner for Pakistan with a halal-screened filter, 8 methods, RSI heatmap and live-candle signals. Educational tool, not financial advice.", url: base + "/" };
 }
@@ -2304,6 +2306,7 @@ function render(force) {
   else if (r.name === "pulse") view.innerHTML = viewPulse();
   else if (r.name === "risk") { view.innerHTML = viewRisk(); bindRisk(); }
   else if (r.name === "pricing") view.innerHTML = viewPricing();
+  else if (r.name === "guide") { if (!view.querySelector(".seo-prerender")) view.innerHTML = viewOverview(); }
   else if (r.name === "coin") { view.innerHTML = viewCoin(r.arg.toUpperCase(), r.query.method); drawChart(r.arg.toUpperCase()); syncChartStream(); updateChartCountdown(); }
   else view.innerHTML = viewOverview();
   bindView(r);
@@ -2600,6 +2603,9 @@ function boot() {
     restInfo: function () { return { bases: REST_BASES.slice(), base: REST_BASES[restIdx] }; },
     wsInfo: function () { return { endpoint: WS_ENDPOINTS[wsEndpointIdx], mainOn: wsMain.on, candlesOn: wsCandles.on,
       mainRetry: wsMain.retry, candlesRetry: wsCandles.retry, lastAgg: state.lastAgg, quickCloses: wsMain.quickCloses, endpointIdx: wsEndpointIdx }; }, liveChartTick: liveChartTick, patchLiveCandle: patchLiveCandle, syncChartStream: syncChartStream, notifySignal: notifySignal, setCoinScope: setCoinScope, notifScopeLabel: notifScopeLabel, dismissToast: dismissToast, clearToasts: clearToasts, armToast: armToast, openNotifications: openNotifications, closeNotifications: closeNotifications, setPopups: setPopups, clearNotifications: clearNotifications, loadNotifications: loadNotifications };
+  /* Guide pages are static content: skip bootstrap/streams so they
+     load fast and rank on Core Web Vitals. Scanner links navigate. */
+  if (route().name === "guide") { state.booted = true; paintLive(); return; }
   var snap = loadSnapshot();
   if (snap && applyBootstrap(snap, true)) startLive(); /* instant paint from last visit */
   fetchBootstrap().then(function (p) {

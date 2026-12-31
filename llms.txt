@@ -1,0 +1,24 @@
+# Alpha-X-trader-s-
+> Live Binance spot BUY coin scanner for Pakistan with a halal-screened filter, 8 scanner methods, RSI heatmap and live-candle signals. Signals only, educational tool, not financial advice. Halal list is screening research, not a fatwa.
+
+## Pages
+- [Home](https://alpha-x-trader-s.vercel.app/): live Binance spot scanner overview
+- [Scanners](https://alpha-x-trader-s.vercel.app/scanners): all 8 methods compared
+- [Pricing in Pakistan](https://alpha-x-trader-s.vercel.app/pricing): PKR 1,499/month, 3,999/3 months, 7,999/6 months; Easypaisa, JazzCash, Bank Transfer
+- [Guides](https://alpha-x-trader-s.vercel.app/guides): scanner guides
+- [Halal coin scanner guide](https://alpha-x-trader-s.vercel.app/guides/halal-coin-scanner)
+- [Binance spot scanner in Pakistan](https://alpha-x-trader-s.vercel.app/guides/binance-spot-scanner-pakistan)
+- [FVG scanner guide](https://alpha-x-trader-s.vercel.app/guides/fvg-scanner)
+- [Order Block scanner guide](https://alpha-x-trader-s.vercel.app/guides/order-block-scanner)
+- [RSI Recovery scanner guide](https://alpha-x-trader-s.vercel.app/guides/rsi-recovery-scanner)
+- [ICT scanner for spot guide](https://alpha-x-trader-s.vercel.app/guides/ict-scanner-spot)
+
+## Methods
+- [V1 Scalping](https://alpha-x-trader-s.vercel.app/methods/v1-scalping)
+- [Order Block](https://alpha-x-trader-s.vercel.app/methods/order-block)
+- [RSI Recovery](https://alpha-x-trader-s.vercel.app/methods/rsi-recovery)
+- [Price Action](https://alpha-x-trader-s.vercel.app/methods/price-action)
+- [Hidden Bullish](https://alpha-x-trader-s.vercel.app/methods/hidden-bullish)
+- [FVG Strategy](https://alpha-x-trader-s.vercel.app/methods/fvg-strategy)
+- [Binance Top Gainers](https://alpha-x-trader-s.vercel.app/methods/binance-top-gainers)
+- [ICT Method](https://alpha-x-trader-s.vercel.app/methods/ict-method)
