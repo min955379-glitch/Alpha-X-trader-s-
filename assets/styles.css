@@ -472,7 +472,7 @@ body.chart-fs-open{overscroll-behavior:none}
 .chart-fs-tfs{flex:none;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;height:38px;align-items:center;scrollbar-width:none}
 .chart-fs-tfs::-webkit-scrollbar{display:none}
 .chart-fs-tfs .chip{flex:none}
-.chart-wrap:fullscreen .chart-tools,.chart-wrap.chart-fs-fallback .chart-tools{flex:none;height:34px;flex-wrap:nowrap;overflow:hidden}
+.chart-wrap:fullscreen .chart-tools,.chart-wrap.chart-fs-fallback .chart-tools{flex:none;height:38px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden}
 .chart-live-tag{font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
 .chart-wrap:fullscreen .chart-live-tag,.chart-wrap.chart-fs-fallback .chart-live-tag{color:var(--green);min-width:27ch;justify-content:center}
 .chart-wrap:fullscreen #chart-fs-price,.chart-wrap.chart-fs-fallback #chart-fs-price{color:var(--text);transition:none}
@@ -793,6 +793,7 @@ body.admin-modal-open{overflow:hidden}
 
 /* Phase-2 prerendered SEO content (replaced by live app after boot) */
 .seo-prerender{max-width:860px;margin:0 auto;padding:28px 18px 40px;min-height:70vh}
+html.js .seo-prerender:not(.seo-visible){position:absolute!important;width:1px;height:1px;min-height:0;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
 .seo-prerender h1{font-size:clamp(28px,4.5vw,44px);line-height:1.12;margin:0 0 16px;letter-spacing:-.02em}
 .seo-prerender h2{font-size:22px;margin:28px 0 10px}
 .seo-prerender h3{font-size:17px;margin:20px 0 6px}
@@ -810,5 +811,15 @@ body.admin-modal-open{overflow:hidden}
 .chart-tools .chip.active{background:var(--accent);color:#06251c;border-color:var(--accent);font-weight:800}
 .chart-live-btn{color:var(--green);border-color:var(--green);font-weight:800}
 .chart-live-btn[hidden]{display:none}
-@media (max-width:560px){.chart-tools{gap:7px}.chart-tools .muted{display:none}}
+/* controls never wrap/overlap or reflow the chart (VEN video):
+   one scrollable row, fixed slots, Reset pinned right */
+.chart-tools{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding-bottom:2px}
+.chart-tools::-webkit-scrollbar{display:none}
+.chart-tools>*{flex:none}
+.chart-tools #chart-reset{margin-left:auto}
+/* buttons first so EMA/RSI/Go live/Reset are always on screen */
+.chart-tools #chart-ema{order:2}.chart-tools #chart-rsi{order:3}
+.chart-tools #chart-live{order:4}.chart-tools #chart-reset{order:5}
+.chart-tools .muted{order:6}.chart-tools .chart-book{order:7;max-width:46vw}
+@media (max-width:560px){.chart-tools{gap:7px}.chart-tools .muted{display:none}.chart-tools .chart-book{max-width:38vw;overflow:hidden;text-overflow:ellipsis}}
 

@@ -605,7 +605,12 @@ function handleWsMessage(ev) {
   if (!Array.isArray(rows)) return;
   var openSym = chartCoinSym(), now = Date.now();
   rows.forEach(function (t) {
-    if (!state.universe.has(t.s)) return;
+    if (!state.universe.has(t.s)) {
+      /* First load: seed universe from the live stream itself so
+         Overview + Live paint in ~1s, before bootstrap arrives. */
+      if (!isUsdtPair(t.s, t.s.replace(/USDT$/, ""))) return;
+      state.universe.add(t.s);
+    }
     var cur = state.tickers.get(t.s) || {};
     cur.open = parseFloat(t.o); cur.high = parseFloat(t.h);
     cur.low = parseFloat(t.l); cur.quoteVol = parseFloat(t.q);
@@ -619,6 +624,9 @@ function handleWsMessage(ev) {
     state.dirty.add(t.s);
   });
   scheduleScan();
+  if (!state.started && !state._earlyPainted && state.tickers.size > 50) {
+    state._earlyPainted = true; render(true); /* direct Overview, live prices */
+  }
   if (openSym) liveChartTick(openSym);
   state.lastData = now; state.lastTicker = now;
 }
@@ -643,6 +651,15 @@ function liveState() {
   if (age > 30000) return { key: "stale", text: "Delayed \u00b7 " + ageText(age), cls: "dot-amber" };
   return { key: "reconnecting", text: "Reconnecting \u00b7 " + ageText(age), cls: "dot-amber" };
 }
+/* Price sanity (VEN bug 31 Dec 2026): a delisted/stale coin keeps
+   old candles (~1.84, Jul) while the ticker prints a residual
+   0.0001000. Patching that into the forming candle poisoned the
+   autoscale (2.5 to -0.5), EMA and legend. A live tick may never
+   move a candle by 2x, and a candle older than one bucket is
+   history, not a forming candle to bridge to today. */
+function saneRatio(price, ref) {
+  return price > 0 && ref > 0 && isFinite(price) && isFinite(ref) && price / ref > 0.5 && price / ref < 2;
+}
 function patchLiveCandle(sym, price) {
   var now = Date.now();
   CHART_TFS.forEach(function (tf) {
@@ -650,6 +667,8 @@ function patchLiveCandle(sym, price) {
     if (!arr || !arr.length) return;
     var step = TF_MS[tf], bucket = Math.floor(now / step) * step;
     var c = arr[arr.length - 1];
+    if (!saneRatio(price, c.c)) return;
+    if (c.t < bucket - step) return; /* stale/delisted history: never fabricate a bridge candle */
     if (c.t < bucket) {
       /* candle rolled over: start the new forming candle live */
       c = { t: bucket, o: c.c, h: Math.max(c.c, price), l: Math.min(c.c, price), c: price, v: 0 };
@@ -805,10 +824,24 @@ function mergeCandles(sym, tf, rows) {
   var addedOlder = 0, oldestBefore = arr.length ? arr[0].t : Infinity;
   rows.forEach(function (k) {
     var c = { t: k[0], o: parseFloat(k[1]), h: parseFloat(k[2]), l: parseFloat(k[3]), c: parseFloat(k[4]), v: parseFloat(k[5]) };
+    if (!(c.o > 0 && c.c > 0 && c.h > 0 && c.l > 0) || !isFinite(c.o + c.h + c.l + c.c)) return;
+    /* clip impossible wicks (bad tick) to 3x the body range */
+    var bodyHi = Math.max(c.o, c.c), bodyLo = Math.min(c.o, c.c);
+    c.h = Math.max(bodyHi, Math.min(c.h, bodyHi * 3));
+    c.l = Math.min(bodyLo, Math.max(c.l, bodyLo / 3));
+    if (!isFinite(c.v) || c.v < 0) c.v = 0;
     if (!byT.has(c.t) && c.t < oldestBefore) addedOlder++;
     byT.set(c.t, c);
   });
   var merged = Array.from(byT.values()).sort(function (a, b) { return a.t - b.t; });
+  /* drop poisoned candles: close jumps >5x vs previous close with
+     a gap in time (patched stale history), never real continuity */
+  merged = merged.filter(function (c, i) {
+    if (!i) return true;
+    var prev = merged[i - 1];
+    var ratio = c.c / prev.c;
+    return !((ratio > 5 || ratio < 0.2) && c.t - prev.t > (TF_MS[tf] || 3600000) * 2);
+  });
   if (merged.length > 5000) merged = merged.slice(merged.length - 5000);
   /* mutate in place: chart closures hold this array reference */
   arr.length = 0;
@@ -908,6 +941,9 @@ function onKlineEvent(msg) {
   var key = sym + "|" + k.i;
   var arr = state.candles.get(key);
   var candle = { t: k.t, o: parseFloat(k.o), h: parseFloat(k.h), l: parseFloat(k.l), c: parseFloat(k.c), v: parseFloat(k.v) };
+  if (!(candle.o > 0 && candle.c > 0 && candle.h > 0 && candle.l > 0)) return;
+  candle.h = Math.max(candle.o, candle.c, Math.min(candle.h, Math.max(candle.o, candle.c) * 3));
+  candle.l = Math.min(candle.o, candle.c, Math.max(candle.l, Math.min(candle.o, candle.c) / 3));
   if (!arr) { state.candles.set(key, [candle]); }
   else if (arr.length && arr[arr.length - 1].t === k.t) arr[arr.length - 1] = candle;
   else if (!arr.length || k.t > arr[arr.length - 1].t) { arr.push(candle); if (arr.length > 5000) arr.shift(); anchorChartOffset(sym, k.i); }
@@ -927,7 +963,7 @@ function onKlineEvent(msg) {
   liveChartTick(sym);
 }
 function scheduleScan() {
-  if (state.scanTimer || !state.booted) return;
+  if (state.scanTimer || !state.booted || !state.started) return;
   /* Coalesce stream bursts briefly: affected coins are rechecked
      within ~75ms of a tick, on the live forming candle. */
   state.scanTimer = setTimeout(function () {
@@ -1157,7 +1193,7 @@ function loadSnapshot() {
 }
 function fetchBootstrap() {
   var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 30000) : null;
+  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 15000) : null;
   var opts = { headers: {} };
   if (ctrl) opts.signal = ctrl.signal;
   if (state.bootstrapEtag) opts.headers["If-None-Match"] = state.bootstrapEtag;
@@ -1996,6 +2032,8 @@ function drawChart(sym) {
     all = state.candles.get(sym + "|" + coinTf) || all;
     chartView.count = Math.max(12, Math.min(Math.max(12, all.length), chartView.count));
     chartView.offset = Math.max(0, Math.min(Math.max(0, all.length - chartView.count), chartView.offset));
+    if (chartView._tCount > 0) chartView._tCount = Math.max(12, Math.min(Math.max(12, all.length), chartView._tCount));
+    if (chartView._tOffset >= 0) chartView._tOffset = Math.max(0, Math.min(Math.max(0, all.length - (chartView._tCount > 0 ? chartView._tCount : chartView.count)), chartView._tOffset));
   }
   function visible() {
     clampView();
@@ -2009,7 +2047,12 @@ function drawChart(sym) {
     var last = all[all.length - 1] || {};
     var key = all.length + "|" + last.t + "|" + last.c;
     if (chartView._seriesKey === key) return chartView._series;
-    var closes = all.map(function (c) { return c.c; });
+    var closes = [], prevClose = 0;
+    all.forEach(function (c) {
+      var v = c.c;
+      if (!(v > 0) || (prevClose > 0 && (v / prevClose > 3 || v / prevClose < 1 / 3))) v = prevClose || v;
+      closes.push(v); if (v > 0) prevClose = v;
+    });
     chartView._series = { ema20: emaSeries(closes, 20), ema50: emaSeries(closes, 50), rsi: rsiSeries(closes, 14) };
     chartView._seriesKey = key;
     return chartView._series;
@@ -2025,17 +2068,32 @@ function drawChart(sym) {
     var grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, "#121a2c"); grad.addColorStop(1, "#0b0f17");
     ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
-    var hi = -Infinity, lo = Infinity, vmax = 0;
-    candles.forEach(function (c) { if (c.h > hi) hi = c.h; if (c.l < lo) lo = c.l; if ((c.v || 0) > vmax) vmax = c.v || 0; });
+    /* Robust visible-only autoscale: body range + wicks clipped to
+       the 2nd/98th percentile, so one bad wick/outlier candle can
+       never flatten the chart or push the scale below zero. */
+    var vmax = 0, highs = [], lows = [];
+    candles.forEach(function (c) {
+      highs.push(Math.min(c.h, Math.max(c.o, c.c) * 1.5));
+      lows.push(Math.max(c.l, Math.min(c.o, c.c) / 1.5));
+      if ((c.v || 0) > vmax) vmax = c.v || 0;
+    });
+    highs.sort(function (a, b) { return a - b; }); lows.sort(function (a, b) { return a - b; });
+    var hi = highs[Math.min(highs.length - 1, Math.floor(highs.length * 0.98))];
+    var lo = lows[Math.max(0, Math.ceil(lows.length * 0.02) - 1)];
+    var lastBody = candles[candles.length - 1];
+    hi = Math.max(hi, lastBody.o, lastBody.c); lo = Math.min(lo, lastBody.o, lastBody.c);
+    if (!(hi > lo)) { hi = lo * 1.01 + 1e-12; }
     var pad = (hi - lo) * 0.09 || hi * 0.01; hi += pad; lo -= pad;
-    var midP = (hi + lo) / 2, halfP = (hi - lo) / 2 * (chartView.priceScale || 1);
-    hi = midP + halfP; lo = midP - halfP;
-    if (!chartView._hi || Math.abs(hi / chartView._hi - 1) > 0.25) { chartView._hi = hi; chartView._lo = lo; }
+    var midP = (hi + lo) / 2, halfP = (hi - lo) / 2 * Math.max(0.2, Math.min(3, chartView.priceScale || 1));
+    halfP = Math.min(halfP, midP * 0.98); /* price scale never crosses zero */
+    hi = midP + halfP; lo = Math.max(0, midP - halfP);
+    var interacting = Math.abs(chartView._vel || 0) > 0.0005 || chartView._tCount > 0 || chartView._tOffset >= 0 || window.__chartDragging;
+    if (!chartView._hi || interacting || Math.abs(hi / chartView._hi - 1) > 0.02) { chartView._hi = hi; chartView._lo = lo; }
     else { chartView._hi += (hi - chartView._hi) * 0.38; chartView._lo += (lo - chartView._lo) * 0.38; }
     hi = chartView._hi; lo = chartView._lo;
     if (Math.abs(hi - (midP + halfP)) > (hi - lo) * 0.002) requestPaint();
     ctx.font = "11px system-ui";
-    var axisW = Math.max(58, Math.min(86, ctx.measureText(fmtPrice(hi)).width + 18));
+    var axisW = Math.max(62, Math.min(96, Math.ceil((Math.max(ctx.measureText(fmtPrice(hi)).width, ctx.measureText(fmtPrice(lo)).width, ctx.measureText(fmtPrice(lastBody.c)).width) + 18) / 8) * 8));
     var timeH = 22, rsiH = chartView.rsi ? Math.max(48, Math.round(h * 0.16)) : 0;
     var volH = Math.round(h * 0.13), plotW = w - axisW, plotH = h - timeH - volH - rsiH;
     function y(p) { return plotH - (p - lo) / (hi - lo) * plotH; }
@@ -2049,9 +2107,15 @@ function drawChart(sym) {
     var rawStep = (hi - lo) / 5, mag = Math.pow(10, Math.floor(Math.log10(rawStep || 1)));
     var norm = rawStep / mag, tick = (norm < 1.5 ? 1 : norm < 3.5 ? 2 : norm < 7.5 ? 5 : 10) * mag;
     ctx.font = "11px system-ui";
+    var lastC0 = all[all.length - 1];
+    var tickerPx = (state.tickers.get(sym) || {}).price;
+    var lastPx = saneRatio(tickerPx, lastC0.c) ? tickerPx : lastC0.c;
+    var lastTagY = y(lastPx);
     for (var price = Math.ceil(lo / tick) * tick; price <= hi; price += tick) {
+      if (price <= 0) continue;
       var yy = y(price);
       ctx.strokeStyle = "rgba(37,48,74,.75)"; ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
+      if (Math.abs(yy - lastTagY) < 15) continue; /* last-price tag owns this row */
       ctx.fillStyle = "#8a96ad"; ctx.fillText(fmtPrice(price), plotW + 7, yy + 3.5);
     }
     /* vertical time grid + labels, aligned to global candle index.
@@ -2090,6 +2154,7 @@ function drawChart(sym) {
       ctx.fillRect(x - bw / 2, plotH + volH - vh, bw, vh);
       ctx.globalAlpha = 1;
     });
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, plotW, plotH); ctx.clip();
     /* EMA lines */
     var series = seriesCache();
     if (chartView.ema) {
@@ -2113,6 +2178,7 @@ function drawChart(sym) {
       var top = y(Math.max(c.o, c.c)), bot = y(Math.min(c.o, c.c));
       ctx.fillRect(x - bw / 2, top, bw, Math.max(1.4, bot - top));
     });
+    ctx.restore();
     /* RSI pane */
     if (chartView.rsi) {
       var rTop = plotH + volH;
@@ -2135,7 +2201,7 @@ function drawChart(sym) {
     }
     /* last price line + tag + countdown */
     var lastC = all[all.length - 1];
-    var last = (state.tickers.get(sym) || {}).price || lastC.c;
+    var last = lastPx;
     var lastUp = last >= lastC.o, lastCol = lastUp ? "#2ee6a6" : "#ff5d6c";
     if (last >= lo && last <= hi) {
       var ly = y(last);
@@ -2147,7 +2213,7 @@ function drawChart(sym) {
       var remain = Math.max(0, lastC.t + (TF_MS[coinTf] || 3600000) - Date.now());
       var rs = Math.floor(remain / 1000), rlab = rs >= 3600 ? Math.floor(rs / 3600) + "h " + Math.floor(rs % 3600 / 60) + "m" : rs >= 60 ? Math.floor(rs / 60) + "m " + (rs % 60) + "s" : rs + "s";
       ctx.font = "10px system-ui"; ctx.fillStyle = "#8a96ad";
-      ctx.fillText(rlab, plotW + 6, Math.min(h - timeH - 3, ly + 23));
+      if (remain > 0 && ly + 23 < plotH + volH) ctx.fillText(rlab, plotW + 6, ly + 23);
       ctx.font = "11px system-ui";
     }
     /* legend: hover candle or last candle */
@@ -2249,9 +2315,9 @@ function drawChart(sym) {
     var baseOffset = chartView._tOffset >= 0 ? chartView._tOffset : chartView.offset;
     var newCount = Math.max(12, Math.min(all.length, baseCount * factor));
     var anchorFromRight = baseOffset + baseCount * (1 - frac);
-    var newOffset = anchorFromRight - newCount * (1 - frac);
+    var newOffset = Math.max(0, Math.min(Math.max(0, all.length - newCount), anchorFromRight - newCount * (1 - frac)));
     chartView._vel = 0;
-    if (smooth) { chartView._tCount = newCount; chartView._tOffset = Math.max(0, newOffset); animate(); }
+    if (smooth) { chartView._tCount = newCount; chartView._tOffset = newOffset; animate(); }
     else { chartView.count = newCount; chartView.offset = newOffset; chartView._tCount = 0; chartView._tOffset = -1; requestPaint(); }
   }
   function resetView() {
@@ -2327,7 +2393,9 @@ function drawChart(sym) {
         var newCount = Math.max(12, Math.min(api.all().length, pinchCount * pinchDist / dist));
         var anchorFromRight = pinchOffset + pinchCount * (1 - pinchFrac);
         chartView.count = newCount;
-        chartView.offset = anchorFromRight - newCount * (1 - pinchFrac) + (midX - pinchMidX) / (chartView._step || 8);
+        var pinchStep = (chartView._plotW || 320) / newCount;
+        chartView.offset = Math.max(0, Math.min(Math.max(0, api.all().length - newCount),
+          anchorFromRight - newCount * (1 - pinchFrac) + (midX - pinchMidX) / pinchStep));
         moved = true; api.requestPaint();
       }
       return;
@@ -2335,17 +2403,17 @@ function drawChart(sym) {
     var dx = e.clientX - dragX, dy = e.clientY - dragY;
     if (dragMode === "price") {
       if (Math.abs(dy) > 2) moved = true;
-      if (moved) { chartView.priceScale = Math.max(0.15, Math.min(6, startScale * Math.exp(dy / 160))); api.requestPaint(); }
+      if (moved) { chartView.priceScale = Math.max(0.15, Math.min(3, startScale * Math.exp(dy / 160))); api.requestPaint(); }
       return;
     }
     if (dragMode === "time") {
       if (Math.abs(dx) > 2) moved = true;
-      if (moved) { chartView.count = startCount * Math.exp(-dx / 220); api.requestPaint(); }
+      if (moved) { chartView.count = Math.max(12, Math.min(api.all().length, startCount * Math.exp(-dx / 220))); api.requestPaint(); }
       return;
     }
     if (Math.abs(dx) > 2) moved = true;
     if (moved) {
-      chartView.offset = dragOffset + dx / (chartView._step || 8);
+      chartView.offset = Math.max(0, Math.min(Math.max(0, api.all().length - chartView.count), dragOffset + dx / (chartView._step || 8)));
       velSamples.push({ x: e.clientX, t: performance.now() });
       if (velSamples.length > 6) velSamples.shift();
       api.requestPaint();
@@ -2374,7 +2442,7 @@ function drawChart(sym) {
     e.preventDefault();
     var api = cv._api; if (!api) return;
     if (zoneOf(e) === "price") {
-      chartView.priceScale = Math.max(0.15, Math.min(6, (chartView.priceScale || 1) * Math.exp(e.deltaY * 0.0012)));
+      chartView.priceScale = Math.max(0.15, Math.min(3, (chartView.priceScale || 1) * Math.exp(e.deltaY * 0.0012)));
       api.requestPaint();
     } else api.zoomAt(Math.exp(e.deltaY * 0.0012), e.clientX, true);
   }, { passive: false });
@@ -2393,7 +2461,7 @@ function drawChart(sym) {
     else if (e.key === "+" || e.key === "=") { api.zoomAt(0.8, null, true); e.preventDefault(); }
     else if (e.key === "-" || e.key === "_") { api.zoomAt(1.25, null, true); e.preventDefault(); }
     else if (e.key === "ArrowUp") { chartView.priceScale = Math.max(0.15, (chartView.priceScale || 1) * 0.9); api.requestPaint(); e.preventDefault(); }
-    else if (e.key === "ArrowDown") { chartView.priceScale = Math.min(6, (chartView.priceScale || 1) * 1.11); api.requestPaint(); e.preventDefault(); }
+    else if (e.key === "ArrowDown") { chartView.priceScale = Math.min(3, (chartView.priceScale || 1) * 1.11); api.requestPaint(); e.preventDefault(); }
     else if (e.key === "f" || e.key === "F") { toggleChartFs(); e.preventDefault(); }
     else if (e.key === "0") { api.resetView(); e.preventDefault(); }
   });
@@ -2820,6 +2888,15 @@ function boot() {
   /* Guide pages are static content: skip bootstrap/streams so they
      load fast and rank on Core Web Vitals. Scanner links navigate. */
   if (route().name === "guide") { state.booted = true; paintLive(); return; }
+  /* Instant Overview: skeleton is already in the HTML; connect the
+     live stream now (not after bootstrap) so Live + prices paint
+     first, bootstrap candles/scan fill in behind it. */
+  state.booted = true;
+  connectWs();
+  paintLive();
+  setTimeout(function () {
+    if (!state.started) directLoad().catch(function () {});
+  }, 8000); /* bootstrap stuck: direct Binance load takes over */
   var snap = loadSnapshot();
   if (snap && applyBootstrap(snap, true)) startLive(); /* instant paint from last visit */
   fetchBootstrap().then(function (p) {

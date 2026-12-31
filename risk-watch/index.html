@@ -47,9 +47,11 @@
 <link rel="preconnect" href="https://stream.binance.com">
 <link rel="dns-prefetch" href="https://data-stream.binance.vision">
 <link rel="dns-prefetch" href="https://api1.binance.com">
-<link rel="preload" href="/assets/app.js?v=20261231-coin4" as="script">
-<link rel="preload" href="/assets/config.js?v=20261231-coin4" as="script">
-<link rel="stylesheet" href="/assets/styles.css?v=20261231-coin4">
+<script>document.documentElement.classList.add("js")</script>
+<link rel="preload" href="/api/bootstrap" as="fetch" crossorigin>
+<link rel="preload" href="/assets/app.js?v=20261231-chart5" as="script">
+<link rel="preload" href="/assets/config.js?v=20261231-chart5" as="script">
+<link rel="stylesheet" href="/assets/styles.css?v=20261231-chart5">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Alpha-X-trader-s-","item":"https://alpha-x-trader-s.vercel.app/"},{"@type":"ListItem","position":2,"name":"Risk watch","item":"https://alpha-x-trader-s.vercel.app/risk-watch"}]}</script>
 </head>
 <body>
@@ -102,7 +104,11 @@
   </div>
 </header>
 <main id="view" class="view" tabindex="-1">
-  <section class="seo-prerender">
+  <div class="skeleton-wrap" role="status" aria-label="Loading live market data">
+    <div class="sk sk-title"></div><div class="sk sk-line"></div>
+    <div class="sk-grid"><div class="sk sk-card"></div><div class="sk sk-card"></div><div class="sk sk-card"></div></div>
+    <div class="sk sk-panel"></div>
+  </div><section class="seo-prerender">
 <p class="seo-kicker">Position size · risk calculator</p>
 <h1>Crypto position size and risk calculator</h1>
 <p>This simple calculator helps you plan a spot trade size before you buy: enter your account size, the percentage you are willing to risk, your entry price and your stop price, and it shows a position size that keeps the planned loss inside your limit. Planning the size first is safer than buying first and thinking later.</p>
@@ -166,7 +172,7 @@
   <div id="notif-list" class="notif-list"></div>
 </section>
 <noscript><section class="noscript-seo"><h1>Alpha-X-trader-s- live Binance spot coin scanner</h1><p>Alpha-X-trader-s- scans Binance USDT coins live with 8 spot BUY methods, an RSI heatmap and a halal-screened coin filter for traders in Pakistan. JavaScript is needed for live scanner data. Signals only, educational tool, not financial advice.</p><p><a href="/scanners">Coin scanners</a> · <a href="/pricing">Pricing</a></p></section></noscript>
-<script src="/assets/config.js?v=20261231-coin4" defer></script>
-<script src="/assets/app.js?v=20261231-coin4" defer></script>
+<script src="/assets/config.js?v=20261231-chart5" defer></script>
+<script src="/assets/app.js?v=20261231-chart5" defer></script>
 </body>
 </html>

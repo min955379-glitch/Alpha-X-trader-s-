@@ -99,7 +99,7 @@ async function build() {
 async function getPayload() {
   var now = Date.now();
   if (cache.payload && now - cache.ts < 20000) return cache.payload;
-  if (cache.payload && now - cache.ts < 45000) {
+  if (cache.payload && now - cache.ts < 300000) { /* serve stale instantly, rebuild in background */
     if (!cache.building) cache.building = build().then(function(p){ cache.payload=p; cache.ts=Date.now(); cache.building=null; })
       .catch(function(){ cache.building=null; });
     return cache.payload;
@@ -112,7 +112,7 @@ module.exports = async function handler(req, res) {
   try {
     var payload = await getPayload();
     var etag = '"' + payload.ts + "-" + payload.count + "-" + payload.deepCount + '"';
-    res.setHeader("Cache-Control", "public, s-maxage=15, stale-while-revalidate=30");
+    res.setHeader("Cache-Control", "public, s-maxage=30, stale-while-revalidate=300");
     res.setHeader("ETag", etag);
     var inm = req.headers && req.headers["if-none-match"];
     if (inm && String(inm).replace(/^W\//, "") === etag) {
