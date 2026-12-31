@@ -219,21 +219,36 @@ async function handleDataAction(req, res, body) {
     if (body.action === "member_create") {
       var row = cleanMember(body);
       if (!row) return sendJson(res, 400, { ok: false, error: "Check username, devices and dates." });
-      for (var attempt = 0; attempt < 5; attempt++) {
-        var licence = genLicence();
-        row.licence_hash = sha256(licence);
-        row.licence_last4 = licence.slice(-4);
-        try {
-          var created = await sb("alpha_members", "POST", row,
-            { "Prefer": "return=representation" });
-          return sendJson(res, 200, { ok: true, member: publicMember(created[0]), licence: licence });
-        } catch (e) {
-          if (e.status === 409 && /licence/.test(e.message)) continue;
-          if (e.status === 409) return sendJson(res, 409, { ok: false, error: "Username already exists." });
-          throw e;
+      /* Auto username: Ahmad exists -> Ahmad01 -> Ahmad02 (2-digit number).
+         Server retries on the unique username index, so the admin never
+         sees a duplicate error. Password follows the final username. */
+      var baseUsername = row.username;
+      for (var n = 0; n <= 99; n++) {
+        var candidate = n === 0 ? baseUsername :
+          baseUsername.slice(0, 58) + (n < 10 ? "0" + n : String(n));
+        row.username = candidate;
+        row.password_hash = sha256(candidate.replace(/\s+/g, "") + "1234");
+        var usernameTaken = false;
+        for (var attempt = 0; attempt < 5 && !usernameTaken; attempt++) {
+          var licence = genLicence();
+          row.licence_hash = sha256(licence);
+          row.licence_last4 = licence.slice(-4);
+          try {
+            var created = await sb("alpha_members", "POST", row,
+              { "Prefer": "return=representation" });
+            return sendJson(res, 200, { ok: true, member: publicMember(created[0]),
+              licence: licence, requestedUsername: baseUsername,
+              autoRenamed: candidate !== baseUsername });
+          } catch (e) {
+            if (e.status === 409 && /licence/.test(e.message)) continue;
+            if (e.status === 409) { usernameTaken = true; break; }
+            throw e;
+          }
         }
+        if (!usernameTaken)
+          return sendJson(res, 500, { ok: false, error: "Could not generate a unique licence key." });
       }
-      return sendJson(res, 500, { ok: false, error: "Could not generate a unique licence key." });
+      return sendJson(res, 500, { ok: false, error: "Could not find a free username." });
     }
     if (body.action === "member_update") {
       var upd = cleanMember(body);
@@ -387,7 +402,8 @@ var ADMIN_HTML = String.raw`
         <p class="muted admin-sub">Write the username, optional WhatsApp number, choose plan and device limit (1, 2, 3 or a custom number), then Generate. A password and licence key are created and a ready message appears below — Copy it, or Send on WhatsApp direct.</p></div></div>
         <section class="panel admin-panel">
         <form id="user-form" class="admin-form">
-          <label>Username <input name="username" type="text" autocomplete="off" required placeholder="e.g. Ali"></label>
+          <label>Username <input name="username" type="text" autocomplete="off" required placeholder="e.g. Ali">
+          <span class="muted small wa-field-hint" id="username-hint">If this username already exists, the next free one is made automatically (e.g. Ahmad, then Ahmad01, then Ahmad02).</span></label>
           <label>WhatsApp number (optional) <input name="memberWhatsapp" type="tel" inputmode="tel" autocomplete="tel" placeholder="e.g. 0300 1234567">
           <span class="muted small wa-field-hint" id="add-wa-hint">Optional. Pakistan 03xx or +92 number — a Send on WhatsApp button will appear after Generate. Empty is fine, Copy still works.</span></label>
           <div class="admin-two">
@@ -1064,6 +1080,30 @@ function makePassword(username) {
   // licence key above is the main secret for each member.
   return String(username || "").replace(/\s+/g, "") + "1234";
 }
+function nextAvailableUsername(base) {
+  // Auto username: Ahmad exists -> Ahmad01 -> Ahmad02 (2-digit number).
+  var taken = {};
+  loadUsers().forEach(function (u) { taken[String(u.username || "").toLowerCase()] = true; });
+  if (!taken[base.toLowerCase()]) return base;
+  for (var n = 1; n <= 99; n++) {
+    var cand = base.slice(0, 58) + (n < 10 ? "0" + n : String(n));
+    if (!taken[cand.toLowerCase()]) return cand;
+  }
+  return base;
+}
+function updateUsernameHint() {
+  var hint = $("username-hint"), form = $("user-form");
+  if (!hint || !form) return;
+  var base = form.username.value.trim();
+  if (!base) {
+    hint.textContent = "If this username already exists, the next free one is made automatically (e.g. Ahmad, then Ahmad01, then Ahmad02).";
+    return;
+  }
+  var finalName = nextAvailableUsername(base);
+  hint.textContent = finalName === base ?
+    "Final username: " + finalName + " · Password: " + makePassword(finalName) :
+    "Final username: " + finalName + " (" + base + " already exists) · Password: " + makePassword(finalName);
+}
 function isoDate(d) {
   var m = String(d.getMonth() + 1), day = String(d.getDate());
   return d.getFullYear() + "-" + (m.length < 2 ? "0" + m : m) + "-" + (day.length < 2 ? "0" + day : day);
@@ -1107,7 +1147,7 @@ function buildMessage(u) {
     "Devices allowed: " + u.devices + "\n" +
     "Start date: " + fmtDate(u.start) + "\n" +
     "Expiry date: " + fmtDate(u.expiry) + "\n" +
-    "Payment methods: " + paymentLine() + "\n\n" +
+    "Payment methods: Easypaisa · JazzCash · Bank Transfer\n\n" +
     "Please login and keep these details private. For help, contact the owner on WhatsApp.";
 }
 function copyText(text, done) {
@@ -1307,6 +1347,7 @@ if (copyBtn) copyBtn.addEventListener("click", function () {
     if (!ok) { box.focus(); box.select(); }
   });
 });
+if (userForm) userForm.username.addEventListener("input", updateUsernameHint);
 if (userForm && userForm.memberWhatsapp) userForm.memberWhatsapp.addEventListener("input", function () {
   var hint = $("add-wa-hint"); if (!hint) return;
   var raw = userForm.memberWhatsapp.value.trim();
@@ -1346,11 +1387,12 @@ if (userForm) userForm.addEventListener("submit", function (ev) {
       users.unshift(user);
       saveUsers(users);
       renderUsers();
-      $("add-status").textContent = "Account ready for " + username +
+      $("add-status").textContent = "Account ready for " + user.username +
+        (user.username !== username ? " (auto username: " + username + " already existed)" : "") +
         " — copy the message below and send it. Saved in Supabase. The full licence key is shown only this once.";
-      toast("Member added: " + username);
+      toast("Member added: " + user.username);
       showCopyCard(user);
-      userForm.username.value = "";
+      userForm.username.value = ""; updateUsernameHint();
       if (userForm.memberWhatsapp) userForm.memberWhatsapp.value = "";
     }).catch(function (err) {
       $("add-status").textContent = "Supabase save failed: " + err.message;
@@ -1358,7 +1400,8 @@ if (userForm) userForm.addEventListener("submit", function (ev) {
     return;
   }
   var users = loadUsers();
-  var user = { username: username, password: makePassword(username), plan: planLabel(plan),
+  var finalUsername = nextAvailableUsername(username);
+  var user = { username: finalUsername, password: makePassword(finalUsername), plan: planLabel(plan),
     planId: plan.id, planMonths: plan.months, devices: String(devices), whatsapp: whatsapp,
     start: start, expiry: expiry, statusOverride: "",
     licence: licenceKey(), created: new Date().toISOString() };
@@ -1366,11 +1409,13 @@ if (userForm) userForm.addEventListener("submit", function (ev) {
   var ok = saveUsers(users);
   renderUsers();
   $("add-status").textContent = ok ?
-    "Account ready for " + username + " — copy the message below and send it. Saved in this browser only (backend unreachable)." :
+    "Account ready for " + finalUsername +
+    (finalUsername !== username ? " (auto username: " + username + " already existed)" : "") +
+    " — copy the message below and send it. Saved in this browser only (backend unreachable)." :
     "Could not save in this browser.";
-  if (ok) toast("Member added: " + username);
+  if (ok) toast("Member added: " + finalUsername);
   showCopyCard(user);
-  userForm.username.value = "";
+  userForm.username.value = ""; updateUsernameHint();
   if (userForm.memberWhatsapp) userForm.memberWhatsapp.value = "";
 });
 
