@@ -191,14 +191,14 @@ function stageOf(checks) {
 
 /* ---------- the 8 methods (Guide section 5) ---------- */
 var METHODS = [
-  { id: "v1", name: "V1 Scalping", tf: "1D + 1H + 30M", tfs: ["1d", "1h", "30m"] },
-  { id: "ob", name: "Order Block", tf: "1H + 15M + 4H", tfs: ["1h", "15m", "4h"] },
-  { id: "rsi-recovery", name: "RSI Recovery", tf: "4H + 1H", tfs: ["4h", "1h"] },
-  { id: "price-action", name: "Price Action", tf: "4H + 1H", tfs: ["4h", "1h"] },
-  { id: "hidden", name: "Hidden Bullish", tf: "1H", tfs: ["1h"], badge: "Pro" },
-  { id: "fvg", name: "FVG Strategy", tf: "1H, 15M, 4H", tfs: ["1h", "15m", "4h"] },
-  { id: "gainers", name: "Binance Top Gainers", tf: "1D", tfs: ["1h", "1d"], badge: "Premium" },
-  { id: "ict", name: "ICT Method", tf: "4H + 1H + 15M", tfs: ["4h", "1h", "15m"], badge: "Premium" }
+  { id: "v1", slug: "v1-scalping", name: "V1 Scalping", tf: "1D + 1H + 30M", tfs: ["1d", "1h", "30m"], desc: "V1 Scalping scanner checks Binance spot coins on 1D, 1H and 30M timeframes for a green-after-red BUY state, with every checklist tick shown live." },
+  { id: "ob", slug: "order-block", name: "Order Block", tf: "1H + 15M + 4H", tfs: ["1h", "15m", "4h"], desc: "Order Block scanner looks for bullish order blocks on Binance spot coins across 1H, 15M and 4H candles, then ranks coins by completed checklist ticks." },
+  { id: "rsi-recovery", slug: "rsi-recovery", name: "RSI Recovery", tf: "4H + 1H", tfs: ["4h", "1h"], desc: "RSI Recovery scanner finds Binance coins recovering from oversold RSI on 4H and 1H timeframes, with live BUY-forming and confirmed BUY stages." },
+  { id: "price-action", slug: "price-action", name: "Price Action", tf: "4H + 1H", tfs: ["4h", "1h"], desc: "Price Action scanner checks support, trend and candle behaviour on 4H and 1H Binance spot charts to surface coins close to a BUY setup." },
+  { id: "hidden", slug: "hidden-bullish", name: "Hidden Bullish", tf: "1H", tfs: ["1h"], badge: "Pro", desc: "Hidden Bullish scanner searches 1H Binance charts for hidden bullish divergence and early recovery signs before a confirmed spot BUY." },
+  { id: "fvg", slug: "fvg-strategy", name: "FVG Strategy", tf: "1H, 15M, 4H", tfs: ["1h", "15m", "4h"], desc: "FVG Strategy scanner finds fair value gaps on 1H, 15M and 4H Binance spot candles and shows the strongest checklist matches first." },
+  { id: "gainers", slug: "binance-top-gainers", name: "Binance Top Gainers", tf: "1D", tfs: ["1h", "1d"], badge: "Premium", desc: "Binance Top Gainers scanner ranks the strongest daily Binance USDT gainers and checks whether momentum still supports a spot BUY setup." },
+  { id: "ict", slug: "ict-method", name: "ICT Method", tf: "4H + 1H + 15M", tfs: ["4h", "1h", "15m"], badge: "Premium", desc: "ICT Method scanner combines 4H, 1H and 15M structure, liquidity and fair value gap checks for Binance spot BUY candidates." }
 ];
 function evalMethod(id, d) {
   var c1h = d.candles["1h"] || [], r1 = rsiOf(c1h), price = d.price;
@@ -1692,6 +1692,7 @@ function viewOverview() {
       "<td data-label='Since' class='num " + (cur >= sg.price ? "pos" : "neg") + "'>" + pct(cur, sg.price) + "</td></tr>";
   }).join("");
   return "<section class='hero'><div class='hero-text'>" +
+    "<p class='seo-kicker'>Live Binance spot coin scanner \u00b7 halal-screened filter \u00b7 Pakistan</p>" +
     "<p class='greeting'>" + greet + ", Ibrahim</p>" +
     "<h1 class='hero-title'>" + mood + "</h1>" +
     "<p class='hero-sub'>" + up + " of " + all.length + " coins are up in the last 24 hours, " + down + " are down.</p>" +
@@ -1742,6 +1743,7 @@ function viewMethod(id) {
     (m.badge ? " <span class='plan-badge plan-badge-lg'>" + m.badge + "</span>" : "") + "</h1>" +
     "<p class='page-meta'>Checked " + ago(state.lastCheck) + "<br>" + coinScope + " coins on " + esc(m.tf) + "</p></div>" +
     scopeButtons("scan", state.scanScope, state.universe.size, halalCount()) +
+    "<p class='lead method-seo'>" + esc(m.desc || "") + " Switch to All halal coins to see only halal-screened coins in this scanner.</p>" +
     "<section class='panel method-panel'><div class='method-tools'>" +
     "<div class='tabs' role='tablist'>" + tabs + "</div>" +
     "<div class='method-filter-wrap'><select id='method-sort' aria-label='Sort by'>" +
@@ -1754,6 +1756,7 @@ function viewMethod(id) {
       (rows.length > state.methodLimit ? "<p class='muted small'>Showing best " + state.methodLimit + " of " + rows.length + ".</p>" +
         "<button type='button' class='show-all' id='method-show-more'>Show more (" + Math.min(30, rows.length - state.methodLimit) + " more)</button>" : "")
       : "<div class='empty'>No " + state.methodTab + " coins in " + esc(m.name) + " right now. The scanner re-checks live on every Binance stream update.</div>") +
+    "<nav class='method-links' aria-label='More coin scanners'>" + METHODS.filter(function (x) { return x.id !== m.id; }).map(function (x) { return "<a href='/methods/" + x.slug + "'>" + esc(x.name) + " scanner</a>"; }).join("") + "<a href='/pricing'>Pricing in Pakistan</a></nav>" +
     "</section>";
 }
 
@@ -1863,7 +1866,13 @@ function viewPricing() {
     "<div class='pay-methods'><span class='pay-method'>Easypaisa</span><span class='pay-method'>JazzCash</span><span class='pay-method'>Bank Transfer</span></div>" +
     "<p class='muted'>Payment methods: Easypaisa \u00b7 JazzCash \u00b7 Bank Transfer \u2014 you can pay through these methods, contact owner on WhatsApp for payment details.</p>" +
     "<p>" + waButton(null) + "</p>" +
-    "<p class='muted small'>Educational tool, not financial advice. Crypto trading is risky.</p></section>";
+    "<p class='muted small'>Educational tool, not financial advice. Crypto trading is risky.</p></section>" +
+    "<section class='panel' id='faq' style='margin-top:18px'><h2>Frequently asked questions</h2><div class='faq-list'>" +
+    "<div><h3>What is Alpha-X-trader-s-?</h3><p>Alpha-X-trader-s- is a live Binance spot coin scanner. It checks Binance USDT coins with 8 methods and shows confirmed BUY and early BUY-forming signals on the live forming candle. It gives signals only and never places trades for you.</p></div>" +
+    "<div><h3>Does Alpha-X-trader-s- have a halal coin filter?</h3><p>Yes. You can switch between all Binance coins and a halal-screened coin list. The halal list is screening research, not a fatwa, and scholars can differ on some coins.</p></div>" +
+    "<div><h3>How much does Alpha-X-trader-s- cost in Pakistan?</h3><p>Plans are PKR 1,499 for 1 month, PKR 3,999 for 3 months and PKR 7,999 for 6 months. Payment methods are Easypaisa, JazzCash and Bank Transfer; contact the owner on WhatsApp for payment details.</p></div>" +
+    "<div><h3>Is Alpha-X-trader-s- financial advice?</h3><p>No. Alpha-X-trader-s- is an educational signals tool, not financial advice. Crypto trading is risky and a confirmed signal is not a guarantee of profit.</p></div>" +
+    "</div></section>";
 }
 var coinTf = "1h";
 function viewCoin(sym, methodId) {
@@ -2190,12 +2199,53 @@ function drawChart(sym) {
   }
 }
 /* ---------- routing / render / init ---------- */
+var METHOD_SLUGS = { "v1-scalping": "v1", "order-block": "ob", "rsi-recovery": "rsi-recovery", "price-action": "price-action", "hidden-bullish": "hidden", "fvg-strategy": "fvg", "binance-top-gainers": "gainers", "ict-method": "ict" };
+function cleanRoute() {
+  var path = (typeof location !== "undefined" && location.pathname) || "/";
+  var seg = path.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+  if (!seg.length) return { name: "overview", arg: "", query: {} };
+  if (seg[0] === "scanners") return { name: "scanners", arg: "", query: {} };
+  if (seg[0] === "methods" && METHOD_SLUGS[seg[1]]) return { name: "method", arg: METHOD_SLUGS[seg[1]], query: {} };
+  if (seg[0] === "market-pulse") return { name: "pulse", arg: "", query: {} };
+  if (seg[0] === "risk-watch") return { name: "risk", arg: "", query: {} };
+  if (seg[0] === "pricing") return { name: "pricing", arg: "", query: {} };
+  if (seg[0] === "coins" && seg[1]) return { name: "coin", arg: decodeURIComponent(seg[1]).toUpperCase(), query: {} };
+  return { name: "overview", arg: "", query: {} };
+}
 function route() {
-  var hash = (location.hash || "#overview").slice(1);
-  var parts = hash.split("?"), path = parts[0], query = {};
-  (parts[1] || "").split("&").forEach(function (kv) { var p = kv.split("="); if (p[0]) query[p[0]] = decodeURIComponent(p[1] || ""); });
-  var seg = path.split("/");
-  return { name: seg[0] || "overview", arg: seg[1] || "", query: query };
+  if (typeof location !== "undefined" && location.hash && location.hash.length > 1) {
+    var hash = location.hash.slice(1);
+    var parts = hash.split("?"), path = parts[0], query = {};
+    (parts[1] || "").split("&").forEach(function (kv) { var p = kv.split("="); if (p[0]) query[p[0]] = decodeURIComponent(p[1] || ""); });
+    var seg = path.split("/");
+    return { name: seg[0] || "overview", arg: seg[1] || "", query: query };
+  }
+  return cleanRoute();
+}
+function seoForRoute(r) {
+  var base = "https://alpha-x-trader-s.vercel.app";
+  var m = r.name === "method" ? METHODS.filter(function (x) { return x.id === r.arg; })[0] : null;
+  if (m) return { title: m.name + " Scanner | Alpha-X-trader-s-", desc: m.desc, url: base + "/methods/" + m.slug };
+  if (r.name === "scanners") return { title: "Binance Coin Scanners | Alpha-X-trader-s-", desc: "8 live Binance spot BUY scanners with all-coins and halal-screened filters, checklist ticks, BUY-forming and confirmed BUY signals.", url: base + "/scanners" };
+  if (r.name === "pricing") return { title: "Pricing in Pakistan | Alpha-X-trader-s-", desc: "Alpha-X-trader-s- plans in Pakistan: PKR 1,499 monthly, PKR 3,999 for 3 months, PKR 7,999 for 6 months. Easypaisa, JazzCash and Bank Transfer.", url: base + "/pricing" };
+  if (r.name === "pulse") return { title: "Crypto Market Pulse & RSI Extremes | Alpha-X-trader-s-", desc: "Live crypto market pulse: highest and lowest 1H RSI, Binance top movers and coins one tick away from a spot BUY signal.", url: base + "/market-pulse" };
+  if (r.name === "risk") return { title: "Crypto Position Size Calculator | Alpha-X-trader-s-", desc: "Simple crypto position-size and risk calculator. Educational tool, not financial advice.", url: base + "/risk-watch" };
+  if (r.name === "coin") return { title: r.arg.toUpperCase() + " Live Chart & Scanner Checklists | Alpha-X-trader-s-", desc: "Live " + r.arg.toUpperCase() + " Binance chart, RSI and 8 spot BUY scanner checklists with halal-screened status.", url: base + "/coins/" + r.arg.toUpperCase() };
+  return { title: "Alpha-X-trader-s- | Live Binance Spot Coin Scanner & Halal Filter", desc: "Alpha-X-trader-s- is a live Binance spot BUY coin scanner for Pakistan with a halal-screened filter, 8 methods, RSI heatmap and live-candle signals. Educational tool, not financial advice.", url: base + "/" };
+}
+function applySeo(r) {
+  if (typeof document === "undefined") return;
+  var seo = seoForRoute(r);
+  document.title = seo.title;
+  function setMeta(sel, val) { var el = document.querySelector(sel); if (el) el.setAttribute("content", val); }
+  setMeta("meta[name='description']", seo.desc);
+  setMeta("meta[property='og:title']", seo.title);
+  setMeta("meta[property='og:description']", seo.desc);
+  setMeta("meta[property='og:url']", seo.url);
+  setMeta("meta[name='twitter:title']", seo.title);
+  setMeta("meta[name='twitter:description']", seo.desc);
+  var canon = document.querySelector("link[rel='canonical']");
+  if (canon) canon.setAttribute("href", seo.url);
 }
 var lastRouteKey = "";
 function render(force) {
@@ -2248,8 +2298,7 @@ function render(force) {
     a.classList.toggle("active", on2);
     if (on2) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
-  var titles = { overview: "Overview", scanners: "Scanners", method: "Scanner", pulse: "Market pulse", risk: "Risk watch", pricing: "Pricing", coin: r.arg.toUpperCase() };
-  document.title = (titles[r.name] || "Overview") + " \u00b7 Alpha-X-trader-s-";
+  applySeo(r);
   if (r.name === "scanners") view.innerHTML = viewScanners();
   else if (r.name === "method") view.innerHTML = viewMethod(r.arg);
   else if (r.name === "pulse") view.innerHTML = viewPulse();
@@ -2365,6 +2414,8 @@ function boot() {
   document.getElementById("year").textContent = new Date().getFullYear();
   if (CFG.aboutUs) { var ab = document.getElementById("footer-about"); ab.hidden = false; ab.textContent = CFG.aboutUs; }
   syncWaLinks(); updateWaFloat();
+  applySeo(route());
+  if (route().name === "pricing") document.getElementById("view").innerHTML = viewPricing();
   var waClose = document.getElementById("wa-float-close");
   if (waClose) waClose.addEventListener("click", function () {
     try { sessionStorage.setItem("alphaWaFloatClosed", "1"); } catch (e) {}

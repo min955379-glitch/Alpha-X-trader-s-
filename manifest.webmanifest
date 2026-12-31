@@ -1,0 +1,16 @@
+{
+  "name": "Alpha-X-trader-s- — Live Binance Coin Scanner",
+  "short_name": "Alpha-X-trader-s-",
+  "description": "Live Binance spot BUY coin scanner with a halal-screened filter, 8 methods and an RSI heatmap. Signals only, educational tool, not financial advice.",
+  "lang": "en-PK",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "icons": [
+    { "src": "/assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

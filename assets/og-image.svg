@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b0f17"/><stop offset="1" stop-color="#111726"/></linearGradient>
+<linearGradient id="acc" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#1fd1a3"/><stop offset="1" stop-color="#2f8cff"/></linearGradient>
+</defs>
+<rect width="1200" height="630" fill="url(#bg)"/>
+<circle cx="1050" cy="60" r="300" fill="#1fd1a3" opacity="0.10"/>
+<circle cx="90" cy="610" r="260" fill="#2f8cff" opacity="0.10"/>
+<rect x="80" y="76" width="72" height="72" rx="18" fill="#161d2e" stroke="#25304a"/>
+<path d="M98 126 L116 94 L134 126 M106 114 H126" stroke="#1fd1a3" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="172" y="126" font-family="Arial, Helvetica, sans-serif" font-size="42" font-weight="800" fill="#e8edf6">Alpha-X-trader-s-</text>
+<text x="80" y="262" font-family="Arial, Helvetica, sans-serif" font-size="76" font-weight="800" fill="#e8edf6">Live Binance coin scanner</text>
+<text x="80" y="352" font-family="Arial, Helvetica, sans-serif" font-size="40" fill="#aeb9cf">Spot BUY signals · halal-screened filter · RSI heatmap</text>
+<rect x="80" y="412" width="470" height="14" rx="7" fill="url(#acc)"/>
+<text x="80" y="492" font-family="Arial, Helvetica, sans-serif" font-size="34" font-weight="700" fill="#1fd1a3">8 methods · live forming candle · Pakistan</text>
+<text x="80" y="542" font-family="Arial, Helvetica, sans-serif" font-size="26" fill="#8a96ad">Signals only. Educational tool, not financial advice.</text>
+</svg>
