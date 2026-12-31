@@ -511,3 +511,32 @@ body.chart-fs-open{overscroll-behavior:none}
   .chart-wrap .signal-stack{left:10px;right:10px;width:auto;bottom:58px}
 }
 
+/* ---- WhatsApp owner/developer contacts ---- */
+.btn-wa{background:#25d366;color:#06281a;border-color:transparent}
+.btn-wa:hover{filter:brightness(1.06);border-color:transparent}
+.btn-wa svg,.wa-float svg,.wa-top svg,.side-wa svg{flex:none}
+.wa-top{color:#25d366}
+.side-nav a.side-wa{color:#25d366;font-weight:800;font-size:13px;gap:8px}
+.hero-cta{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.footer-contact{margin:14px 0 4px;display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.footer-dev{margin:0}
+.footer-dev a{color:var(--accent);font-weight:700;text-decoration:underline;text-underline-offset:3px;display:inline-flex;align-items:center;min-height:44px;padding:4px 2px}
+.pay-methods{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 4px}
+.pay-method{border:1px solid var(--line);background:var(--panel-2);border-radius:999px;padding:7px 14px;font-weight:800;font-size:13.5px}
+.wa-float{position:fixed;right:calc(16px + env(safe-area-inset-right));bottom:calc(84px + env(safe-area-inset-bottom));z-index:55;display:inline-flex;align-items:center;gap:8px;min-height:52px;padding:8px 16px 8px 13px;border-radius:999px;background:#25d366;color:#06281a;font-weight:800;font-size:13.5px;box-shadow:var(--shadow);transition:opacity .18s ease,transform .18s ease}
+.wa-float:hover{filter:brightness(1.06)}
+.wa-float.wa-hidden{opacity:0;pointer-events:none;transform:translateY(10px)}
+@media (min-width:1024px){.wa-float{bottom:calc(24px + env(safe-area-inset-bottom))}}
+@media (max-width:599px){.wa-float{right:calc(12px + env(safe-area-inset-right));bottom:calc(76px + env(safe-area-inset-bottom));padding:8px 13px}.wa-float-label{display:none}.wa-top{display:none}}
+@media (prefers-reduced-motion:reduce){.wa-float{transition:none}}
+
+/* ---- Owner Admin Portal ---- */
+.admin-logout{margin-left:auto}
+.admin-logout .btn{min-height:44px}
+.admin-form select{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:15px;color:var(--text);min-height:46px}
+.user-list{display:grid;gap:10px;margin-top:14px}
+.user-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--line);background:var(--panel-2);border-radius:12px;padding:12px 14px;flex-wrap:wrap}
+.user-row .block{display:block;margin-top:2px}
+.licence-key{display:inline-block;margin-top:6px;background:var(--bg-2);border:1px dashed var(--accent);color:var(--accent);border-radius:8px;padding:5px 9px;font-size:13px;font-weight:800;letter-spacing:.04em;overflow-wrap:anywhere}
+.user-row .btn{min-height:44px}
+

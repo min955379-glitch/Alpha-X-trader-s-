@@ -4,10 +4,16 @@
   "buildCommand": null,
   "outputDirectory": ".",
   "framework": null,
-  "functions": { "api/bootstrap.js": { "maxDuration": 60 } },
+  "functions": { "api/bootstrap.js": { "maxDuration": 60 }, "api/owner-portal.js": { "maxDuration": 15 } },
   "headers": [
     { "source": "/assets/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=300, stale-while-revalidate=86400" }] },
-    { "source": "/index.html", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] }
+    { "source": "/index.html", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] },
+    { "source": "/saad-owner-portal-8k4m", "headers": [
+      { "key": "Cache-Control", "value": "no-store, private" },
+      { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+    ] }
   ],
-  "routes": [{ "handle": "filesystem" }]
+  "rewrites": [
+    { "source": "/saad-owner-portal-8k4m", "destination": "/api/owner-portal" }
+  ]
 }

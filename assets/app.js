@@ -1146,6 +1146,7 @@ function renderToastStack() {
     " more in notifications \u2014 tap bell</button>";
   stack.innerHTML = html;
   stack.hidden = state.signalToasts.length === 0 || state.notifPanelOpen;
+  updateWaFloat();
 }
 function armToast(t) {
   if (t.timer) clearTimeout(t.timer);
@@ -1242,6 +1243,7 @@ function openNotifications() {
   renderToastStack();
   renderNotifPanel();
   renderBell();
+  updateWaFloat();
   var close = document.querySelector("[data-notif-close]");
   if (close) close.focus();
 }
@@ -1251,6 +1253,7 @@ function closeNotifications(returnFocus) {
   renderToastStack();
   renderNotifPanel();
   renderBell();
+  updateWaFloat();
   if (returnFocus) {
     var bell = document.getElementById("bell-btn");
     if (bell) bell.focus();
@@ -1450,7 +1453,7 @@ function viewOverview() {
     "<h1 class='hero-title'>" + mood + "</h1>" +
     "<p class='hero-sub'>" + up + " of " + all.length + " coins are up in the last 24 hours, " + down + " are down.</p>" +
     "<div class='mood-bar' role='img' aria-label='" + up + " coins up, " + down + " down'><div class='mood-up' style='width:" + upPct + "%'></div><div class='mood-down' style='flex:1'></div></div>" +
-    "<p class='hero-live'><span class='dot " + liveState().cls + "' id='hero-dot'></span> <span id='hero-live-text'>" + liveState().text + "</span> \u00b7 scanning " + state.universe.size + " Binance coins \u00b7 " + halalCount() + " halal-screened</p></div>" +
+    "<p class='hero-live'><span class='dot " + liveState().cls + "' id='hero-dot'></span> <span id='hero-live-text'>" + liveState().text + "</span> \u00b7 scanning " + state.universe.size + " Binance coins \u00b7 " + halalCount() + " halal-screened</p><div class='hero-cta'>" + waButton(null) + "<a class='btn' href='#pricing'>View pricing</a></div></div>" +
     "<div class='hero-prices'>" +
       "<a class='hero-price' href='#coin/BTCUSDT'><span class='muted small'>Bitcoin</span><div class='big-price'>" + fmtPrice(btc.price) + "</div><span class='" + (btc.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(btc.change) + " today</span></a>" +
       "<a class='hero-price' href='#coin/ETHUSDT'><span class='muted small'>Ethereum</span><div class='big-price'>" + fmtPrice(eth.price) + "</div><span class='" + (eth.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(eth.change) + " today</span></a>" +
@@ -1555,11 +1558,38 @@ function viewRisk() {
     "<li>Check liquidity: low-volume coins can move sharply and be hard to exit.</li>" +
     "<li>" + BRAND + " gives signals only. It never places trades for you.</li></ul></section>";
 }
-function waButton(planTitle) {
-  var num = (CFG.whatsappNumber || "").replace(/\D/g, "");
+var WA_ICON = "<svg viewBox='0 0 24 24' width='20' height='20' fill='currentColor' aria-hidden='true'><path d='M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.2 14.2c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.4 1.8 2.2 1.2 1.1 2.3 1.5 2.6 1.6.3.1.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.3z'/></svg>";
+function waDigits(v) { return String(v || "").replace(/\D/g, ""); }
+function waOwnerName() { return CFG.ownerName || CFG.whatsappName || "Saad Khan"; }
+function waLink(num, msg) { return "https://wa.me/" + waDigits(num) + "?text=" + encodeURIComponent(msg); }
+function waOwnerMsg(plan) {
+  if (plan && plan.title) return "Assalamualaikum " + waOwnerName() + ", I want to buy the " + BRAND + " " + plan.title + " subscription (" + plan.price + "). Please share the payment details and next steps.";
+  return "Assalamualaikum " + waOwnerName() + ", I want to buy the " + BRAND + " subscription. Please share the payment details and next steps.";
+}
+function waDevMsg() { return "Assalamualaikum " + (CFG.developerName || "Muhammad Ibrahim") + ", I have a question about the " + BRAND + " website."; }
+function waButton(plan) {
+  var num = waDigits(CFG.whatsappNumber);
   if (!num) return "<button class='btn' type='button' disabled>WhatsApp number not set yet</button>";
-  var msg = encodeURIComponent("Assalam o Alaikum! I want the " + BRAND + " " + planTitle + " plan.");
-  return "<a class='btn btn-primary' href='https://wa.me/" + num + "?text=" + msg + "' target='_blank' rel='noopener'>Message on WhatsApp</a>";
+  return "<a class='btn btn-wa' href='" + waLink(num, waOwnerMsg(plan)) + "' target='_blank' rel='noopener' aria-label='Chat with owner " + esc(waOwnerName()) + " on WhatsApp'>" + WA_ICON + "<span>WhatsApp " + esc(waOwnerName()) + " (Owner)</span></a>";
+}
+function syncWaLinks() {
+  if (typeof document === "undefined") return;
+  var owner = waLink(CFG.whatsappNumber, waOwnerMsg(null));
+  var dev = waLink(CFG.developerWhatsappNumber, waDevMsg());
+  document.querySelectorAll("[data-wa-owner]").forEach(function (a) { a.href = owner; });
+  document.querySelectorAll("[data-wa-dev]").forEach(function (a) { a.href = dev; });
+}
+function updateWaFloat() {
+  if (typeof document === "undefined") return;
+  var f = document.getElementById("wa-float"); if (!f) return;
+  var stack = document.getElementById("signal-stack");
+  var panel = document.getElementById("notif-panel");
+  var hide = (stack && !stack.hidden) || (panel && !panel.hidden) ||
+    document.body.classList.contains("chart-fs-open") ||
+    document.body.classList.contains("drawer-open") || !!document.fullscreenElement;
+  f.classList.toggle("wa-hidden", !!hide);
+  f.setAttribute("aria-hidden", hide ? "true" : "false");
+  f.tabIndex = hide ? -1 : 0;
 }
 function viewPricing() {
   var p = CFG.pricing || {};
@@ -1571,11 +1601,14 @@ function viewPricing() {
         (plan.popular ? "<span class='price-tag'>Popular</span>" : "") +
         "<h3>" + esc(plan.title) + "</h3><div class='price-amt'>" + esc(plan.price) + "</div>" +
         "<p class='muted'>" + esc(plan.period) + (plan.note ? " · " + esc(plan.note) : "") + "</p>" +
-        "<ul class='plain-list'>" + includes + "</ul>" + waButton(plan.title) + "</section>";
+        "<ul class='plain-list'>" + includes + "</ul>" + waButton(plan) + "</section>";
     }).join("") + "</div>" +
     "<section class='panel' style='margin-top:18px'><h2>How it works</h2><ol class='plain-list'>" +
-    "<li>Pick a plan.</li><li>Message on WhatsApp and pay.</li><li>Receive your access details.</li></ol>" +
-    ((CFG.whatsappNumber || "").replace(/\D/g, "") ? "" : "<p class='muted'>WhatsApp contact will be added by the owner. No payment details are shown until then.</p>") +
+    "<li>Pick a plan.</li><li>Message the owner, " + esc(waOwnerName()) + ", on WhatsApp and pay.</li><li>Receive your access details.</li></ol>" +
+    "<h3 style='margin-top:16px'>Payment methods</h3>" +
+    "<div class='pay-methods'><span class='pay-method'>Easypaisa</span><span class='pay-method'>JazzCash</span><span class='pay-method'>Bank Transfer</span></div>" +
+    "<p class='muted'>Payment methods: Easypaisa \u00b7 JazzCash \u00b7 Bank Transfer \u2014 you can pay through these methods, contact owner on WhatsApp for payment details.</p>" +
+    "<p>" + waButton(null) + "</p>" +
     "<p class='muted small'>Educational tool, not financial advice. Crypto trading is risky.</p></section>";
 }
 var coinTf = "1h";
@@ -1636,6 +1669,7 @@ function syncChartFs() {
   var on = chartFsActive();
   placeToastStack();
   document.body.classList.toggle("chart-fs-open", on);
+  updateWaFloat();
   var btn = document.getElementById("chart-fs-btn"), close = document.getElementById("chart-fs-close");
   if (btn) btn.setAttribute("aria-pressed", on ? "true" : "false");
   if (close) close.hidden = !on;
@@ -2061,6 +2095,7 @@ function boot() {
   window.__alphaState = state;
   document.getElementById("year").textContent = new Date().getFullYear();
   if (CFG.aboutUs) { var ab = document.getElementById("footer-about"); ab.hidden = false; ab.textContent = CFG.aboutUs; }
+  syncWaLinks(); updateWaFloat();
   var menuBtn = document.getElementById("menu-btn"), sidebar = document.getElementById("sidebar"), backdrop = document.getElementById("drawer-backdrop");
   function setDrawer(open) {
     if (!sidebar) return;
@@ -2068,6 +2103,7 @@ function boot() {
     if (backdrop) backdrop.hidden = !open;
     if (menuBtn) { menuBtn.setAttribute("aria-expanded", open ? "true" : "false"); menuBtn.setAttribute("aria-label", open ? "Close menu" : "Open menu"); }
     document.body.classList.toggle("drawer-open", open);
+    updateWaFloat();
     if (window.innerWidth < 1024) { if (open) sidebar.removeAttribute("inert"); else sidebar.setAttribute("inert", ""); }
     else sidebar.removeAttribute("inert");
   }
@@ -2252,6 +2288,6 @@ if (typeof document !== "undefined") {
   else boot();
 }
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS, WS_ENDPOINTS: WS_ENDPOINTS, WS_PROACTIVE_MS: WS_PROACTIVE_MS, wsBackoffMs: wsBackoffMs, REST_BASES: REST_BASES };
+  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS, WS_ENDPOINTS: WS_ENDPOINTS, WS_PROACTIVE_MS: WS_PROACTIVE_MS, wsBackoffMs: wsBackoffMs, REST_BASES: REST_BASES, waLink: waLink, waOwnerMsg: waOwnerMsg, waDevMsg: waDevMsg };
 }
 })();
