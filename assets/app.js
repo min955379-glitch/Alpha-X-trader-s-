@@ -347,7 +347,7 @@ var state = {
   results: {}, signals: [], seenConfirmed: new Set(), stageSince: new Map(),
   lastCheck: 0, lastData: 0, wsOn: false, booted: false, initialScanDone: false,
   heatZone: "all", heatScope: "all", scanScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage",
-  alertsOn: false, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false,
+  alertsOn: false, popupsOn: true, moreBannerShown: false, moreBannerDone: false, moreBannerUntil: Date.now() + 45000, moreQueued: 0, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false,
   chartStreams: [], chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
   book: { sym: "", bid: 0, ask: 0, ts: 0 }, aggAt: new Map(), aggSeq: new Map(), lastAgg: 0,
   chartHistLoaded: new Set(), chartHistLoading: new Set(), chartHistDone: new Set(), chartHistFailAt: new Map(),
@@ -1104,16 +1104,38 @@ function fetchBootstrap() {
     return r.json();
   }).then(function (p) { if (timer) clearTimeout(timer); return p; });
 }
-/* ---------- bell notification centre + compact stacked toasts ----------
-   Client priority: every signal visible stacked with coin + method.
-   Ibrahim priority: screen must not be blocked. Compromise: compact
-   toasts, max 3 on screen (2 on small mobile), short expiry, and the
-   full history collects in the top-right bell, newest on top. */
+/* ---------- bell notification centre + compact toasts ----------
+   Ibrahim: popups ON by default; toggle inside bell. Mobile shows
+   exactly ONE popup at a time (newest replaces the previous in the
+   same slot, small screen never blocked by a stack); desktop keeps
+   max 3 stacked. Full history collects in the bell, newest on top.
+   The "+N more in notifications" banner shows only for the first
+   burst after the website is opened, never again that session. */
 var TOAST_TTL = 15000;
 var NOTIF_KEY = "alphaNotificationsV1";
+var POPUP_KEY = "alphaPopupsV1";
+/* Default ON; only a saved "off" choice turns popups off. */
+function loadPopupPref() {
+  try { state.popupsOn = localStorage.getItem(POPUP_KEY) !== "off"; }
+  catch (e) { state.popupsOn = true; }
+}
+function setPopups(on) {
+  state.popupsOn = !!on;
+  try { localStorage.setItem(POPUP_KEY, state.popupsOn ? "on" : "off"); } catch (e) {}
+  if (!state.popupsOn) clearToasts();
+  renderToastStack();
+  renderNotifPanel();
+}
 function toastLimit() {
   var w = (typeof window !== "undefined" && window.innerWidth) || 1366;
-  return w < 430 ? 2 : 3;
+  return w < 640 ? 1 : 3; /* mobile: one popup only */
+}
+function moreBannerAllowed() {
+  return !state.moreBannerDone && (state.moreBannerShown || Date.now() <= state.moreBannerUntil);
+}
+function finishMoreBanner() {
+  if (state.moreBannerShown) state.moreBannerDone = true;
+  state.moreQueued = 0;
 }
 function toastStackEl() { return document.getElementById("signal-stack"); }
 function placeToastStack() {
@@ -1127,9 +1149,10 @@ function toastVisibleIds() {
 }
 function renderToastStack() {
   var stack = toastStackEl(); if (!stack) return;
+  if (!state.popupsOn) { stack.innerHTML = ""; stack.hidden = true; updateWaFloat(); return; }
   placeToastStack();
   var limit = toastLimit();
-  var queued = Math.max(0, state.signalToasts.length - limit);
+  var queued = limit === 1 ? state.moreQueued : Math.max(0, state.signalToasts.length - limit);
   var html = state.signalToasts.slice(0, limit).map(function (t) {
     var early = t.kind === "early";
     return "<div class='signal-toast" + (early ? " early" : "") +
@@ -1142,8 +1165,11 @@ function renderToastStack() {
       "<button type='button' class='signal-toast-close' data-toast-close='" + t.id +
       "' aria-label='Close " + esc(base(t.sym)) + " signal' title='Close'>\u00d7</button></div></div>";
   }).join("");
-  if (queued > 0) html += "<button type='button' class='signal-more' data-open-notifications>+" + queued +
-    " more in notifications \u2014 tap bell</button>";
+  if (queued > 0 && moreBannerAllowed()) {
+    state.moreBannerShown = true;
+    html += "<button type='button' class='signal-more' data-open-notifications>+" + queued +
+      " more in notifications \u2014 tap bell</button>";
+  }
   stack.innerHTML = html;
   stack.hidden = state.signalToasts.length === 0 || state.notifPanelOpen;
   updateWaFloat();
@@ -1169,11 +1195,13 @@ function dismissToast(id) {
   if (i < 0) return;
   if (state.signalToasts[i].timer) clearTimeout(state.signalToasts[i].timer);
   state.signalToasts.splice(i, 1);
+  if (!state.signalToasts.length) finishMoreBanner();
   renderToastStack();
 }
 function clearToasts() {
   state.signalToasts.forEach(function (t) { if (t.timer) clearTimeout(t.timer); });
   state.signalToasts = [];
+  finishMoreBanner();
   renderToastStack();
 }
 /* ---- bell history: newest on top, kept in localStorage ---- */
@@ -1212,6 +1240,15 @@ function renderNotifPanel() {
   var list = document.getElementById("notif-list");
   if (!panel || !list) return;
   panel.hidden = !state.notifPanelOpen;
+  var pop = panel.querySelector("[data-popups-toggle]");
+  if (pop) {
+    pop.setAttribute("aria-pressed", state.popupsOn ? "true" : "false");
+    pop.textContent = "Signal popups: " + (state.popupsOn ? "On — tap to turn off" : "Off — tap to turn on");
+  }
+  var popHint = panel.querySelector("[data-popups-hint]");
+  if (popHint) popHint.textContent = state.popupsOn ?
+    "Popups on: new signals show on screen (one at a time on mobile). Cross closes the popup." :
+    "Popups off: no popups on screen. Signals collect silently here in the bell.";
   var sound = panel.querySelector("[data-alerts-toggle]");
   if (sound) {
     sound.setAttribute("aria-pressed", state.alertsOn ? "true" : "false");
@@ -1238,6 +1275,7 @@ function markAllRead() {
   renderBell();
 }
 function openNotifications() {
+  finishMoreBanner(); /* banner seen/tapped: never again this session */
   state.notifPanelOpen = true;
   markAllRead();
   renderToastStack();
@@ -1275,9 +1313,15 @@ function notifySignal(sym, side, method, price, kind) {
   var dupe = state.signalToasts.some(function (t) { return t.key === key && now - t.time < windowMs; }) ||
     state.notifications.some(function (n) { return n.key === key && now - n.time < windowMs; });
   if (!dupe) {
+    if (state.popupsOn) {
     var toast = { id: ++state.toastSeq, key: key, sym: sym, side: "BUY", kind: kind, method: method,
       price: price, time: now, remaining: TOAST_TTL, paused: false, timer: null, armedAt: now };
-    if (kind === "early") {
+    if (toastLimit() === 1) {
+      /* mobile single slot: newest replaces previous popup */
+      if (state.signalToasts.length && moreBannerAllowed()) state.moreQueued++;
+      state.signalToasts.forEach(function (t) { if (t.timer) clearTimeout(t.timer); });
+      state.signalToasts = [toast];
+    } else if (kind === "early") {
       /* confirmed toasts stay above early ones */
       var at = state.signalToasts.findIndex(function (t) { return t.kind === "early"; });
       if (at < 0) state.signalToasts.push(toast); else state.signalToasts.splice(at, 0, toast);
@@ -1288,6 +1332,7 @@ function notifySignal(sym, side, method, price, kind) {
     }
     armToast(toast);
     renderToastStack();
+    }
     state.notifications.unshift({ id: ++state.notifSeq, key: key, sym: sym, side: "BUY", kind: kind,
       method: method, price: price, time: now, read: state.notifPanelOpen });
     if (state.notifications.length > 100) state.notifications = state.notifications.slice(0, 100);
@@ -1470,7 +1515,7 @@ function viewOverview() {
     "<section class='panel' style='margin-top:18px'><h2>Latest confirmed signals</h2>" +
     (latest ? "<div class='table-wrap'><table><thead><tr><th>Coin</th><th>Side</th><th>Method</th><th>When</th><th class='num'>Signal price</th><th class='num'>Since</th></tr></thead><tbody>" + latest + "</tbody></table></div>"
             : "<div class='empty'>No confirmed signal yet in this session. New confirmed coins will appear here and pop up on screen.</div>") +
-    "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>Spot BUY signals only \u2014 in spot you buy first and exit after profit, so there are no futures-style short signals. EARLY \u201cBUY forming\u201d alerts warn one tick before confirmation; confirmed BUY alerts fire on the live candle, without waiting for it to close. Compact stacked popups on screen, and every alert collects in the bell notifications (newest on top). Sound and desktop notification only if you turn alerts on inside the bell panel. No Telegram alerts.</p></section>";
+    "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>Spot BUY signals only \u2014 in spot you buy first and exit after profit, so there are no futures-style short signals. EARLY \u201cBUY forming\u201d alerts warn one tick before confirmation; confirmed BUY alerts fire on the live candle, without waiting for it to close. Signal popups are on by default (one at a time on mobile, newest replaces the previous); every alert also collects in the bell notifications (newest on top). Turn popups, sound or desktop alerts off or on inside the bell panel. No Telegram alerts.</p></section>";
 }
 function viewScanners() {
   return "<h1 class='page-title'>Scanners</h1><p class='lead'>Spot BUY scanners only. Each scanner checks coins live on the forming candle as Binance streams update \u2014 no waiting for candle close. Coins that pass every rule are confirmed BUY; coins one tick away show as BUY forming, so you can prepare early.</p>" +
@@ -1596,7 +1641,7 @@ function viewPricing() {
   var plans = [p.monthly, p.threeMonth, p.sixMonth].filter(Boolean);
   var includes = (p.includes || []).map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("");
   return "<h1 class='page-title'>Pricing</h1><p class='lead'>Same plans for everyone: full access to every scanner, all coins plus halal-screened filter, RSI heatmap with all zones, live Binance market data.</p>" +
-    "<div class='grid grid-3'>" + plans.map(function (plan) {
+    "<div class='grid grid-3" + (plans.length > 3 ? " pricing-compact" : "") + "'>" + plans.map(function (plan) {
       return "<section class='card price-card" + (plan.popular ? " popular" : "") + "'>" +
         (plan.popular ? "<span class='price-tag'>Popular</span>" : "") +
         "<h3>" + esc(plan.title) + "</h3><div class='price-amt'>" + esc(plan.price) + "</div>" +
@@ -2124,6 +2169,8 @@ function boot() {
     if (e.target.closest("[data-open-notifications]")) { openNotifications(); return; }
     if (e.target.closest("[data-notif-close]")) { closeNotifications(true); return; }
     if (e.target.closest("[data-notif-clear]")) { clearNotifications(); return; }
+    var popBtn = e.target.closest("[data-popups-toggle]");
+    if (popBtn) { setPopups(!state.popupsOn); return; }
     var soundBtn = e.target.closest("[data-alerts-toggle]");
     if (soundBtn) {
       state.alertsOn = !state.alertsOn;
@@ -2190,7 +2237,9 @@ function boot() {
   window.addEventListener("resize", function () { if (window.innerWidth >= 1024) setDrawer(false); else if (!sidebar.classList.contains("open")) sidebar.setAttribute("inert", ""); });
   setDrawer(false);
   var bell = document.getElementById("bell-btn");
+  loadPopupPref();
   loadNotifications();
+  renderToastStack();
   bell.addEventListener("click", function () {
     if (state.notifPanelOpen) closeNotifications(true);
     else openNotifications();
@@ -2264,7 +2313,7 @@ function boot() {
     loadChartHistory: loadChartHistory, mergeCandles: mergeCandles, maybeLoadOlder: maybeLoadOlder,
     restInfo: function () { return { bases: REST_BASES.slice(), base: REST_BASES[restIdx] }; },
     wsInfo: function () { return { endpoint: WS_ENDPOINTS[wsEndpointIdx], mainOn: wsMain.on, candlesOn: wsCandles.on,
-      mainRetry: wsMain.retry, candlesRetry: wsCandles.retry, lastAgg: state.lastAgg }; }, liveChartTick: liveChartTick, patchLiveCandle: patchLiveCandle, syncChartStream: syncChartStream, notifySignal: notifySignal, dismissToast: dismissToast, clearToasts: clearToasts, armToast: armToast, openNotifications: openNotifications, closeNotifications: closeNotifications, clearNotifications: clearNotifications, loadNotifications: loadNotifications };
+      mainRetry: wsMain.retry, candlesRetry: wsCandles.retry, lastAgg: state.lastAgg }; }, liveChartTick: liveChartTick, patchLiveCandle: patchLiveCandle, syncChartStream: syncChartStream, notifySignal: notifySignal, dismissToast: dismissToast, clearToasts: clearToasts, armToast: armToast, openNotifications: openNotifications, closeNotifications: closeNotifications, setPopups: setPopups, clearNotifications: clearNotifications, loadNotifications: loadNotifications };
   var snap = loadSnapshot();
   if (snap && applyBootstrap(snap, true)) startLive(); /* instant paint from last visit */
   fetchBootstrap().then(function (p) {

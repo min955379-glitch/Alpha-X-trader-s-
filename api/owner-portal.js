@@ -102,11 +102,22 @@ function genLicence() {
   for (var j = 0; j < 12; j++) { if (j && j % 4 === 0) out += "-"; out += chars[bytes[j] % chars.length]; }
   return out; /* AX-XXXX-XXXX-XXXX = 14 alphanumeric characters */
 }
+function normalizeWhatsApp(raw) {
+  var d = String(raw || "").replace(/\D/g, "");
+  if (!d) return "";
+  if (d.indexOf("00") === 0) d = d.slice(2);
+  if (d.length === 11 && d.charAt(0) === "0") d = "92" + d.slice(1);
+  else if (d.length === 10 && d.charAt(0) === "3") d = "92" + d;
+  if (d.length < 10 || d.length > 15) return null;
+  if (d.indexOf("92") === 0 && d.length !== 12) return null;
+  return d;
+}
 function cleanMember(body) {
   var username = String(body.username || "").trim().slice(0, 60);
   var devices = Math.max(1, Math.min(100, Math.floor(Number(body.devices) || 0)));
   var dateRe = /^\d{4}-\d{2}-\d{2}$/;
-  if (!username || !devices || !dateRe.test(body.start || "") || !dateRe.test(body.expiry || ""))
+  var whatsapp = normalizeWhatsApp(body.whatsapp);
+  if (!username || !devices || whatsapp === null || !dateRe.test(body.start || "") || !dateRe.test(body.expiry || ""))
     return null;
   var status = ["", "active", "paused", "expired"].indexOf(body.statusOverride || "") >= 0 ?
     (body.statusOverride || "") : "";
@@ -115,13 +126,34 @@ function cleanMember(body) {
     plan: String(body.plan || "").slice(0, 120),
     plan_id: String(body.planId || "three").slice(0, 30),
     plan_months: Math.max(1, Math.min(24, Math.floor(Number(body.planMonths) || 1))),
-    devices: devices, start_date: body.start, expiry_date: body.expiry,
+    devices: devices, whatsapp_number: whatsapp || null,
+    start_date: body.start, expiry_date: body.expiry,
     status_override: status, updated_at: new Date().toISOString() };
+}
+function cleanPricing(p) {
+  if (!p || !Array.isArray(p.plans) || p.plans.length < 1 || p.plans.length > 8) return null;
+  var seen = {}, plans = [];
+  for (var i = 0; i < p.plans.length; i++) {
+    var plan = p.plans[i] || {};
+    var name = String(plan.name || "").trim().slice(0, 60);
+    var price = Number(plan.price), months = Math.floor(Number(plan.months));
+    if (!name || !(price > 0) || !(months >= 1 && months <= 24)) return null;
+    var id = String(plan.id || ("custom-" + (i + 1))).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 30) || ("custom-" + (i + 1));
+    if (seen[id]) id = id + "-" + (i + 1);
+    seen[id] = true;
+    plans.push({ id: id, name: name, price: price, months: months,
+      label: String(plan.label || "").trim().slice(0, 40) });
+  }
+  var methods = Array.isArray(p.paymentMethods) ?
+    p.paymentMethods.slice(0, 3).map(function (m) { return String(m || "").trim().slice(0, 40); }) :
+    ["Easypaisa", "JazzCash", "Bank Transfer"];
+  return { plans: plans, paymentMethods: methods };
 }
 function publicMember(m) {
   return { id: m.id, username: m.username, plan: m.plan, plan_id: m.plan_id,
     plan_months: m.plan_months, devices: m.devices, start_date: m.start_date,
     expiry_date: m.expiry_date, status_override: m.status_override,
+    whatsapp_number: m.whatsapp_number || null,
     licence_last4: m.licence_last4 };
 }
 function sendJson(res, status, obj) {
@@ -172,9 +204,9 @@ async function handleDataAction(req, res, body) {
       return sendJson(res, 200, { ok: true });
     }
     if (body.action === "pricing_save") {
-      var pricing = body.pricing;
-      if (!pricing || !Array.isArray(pricing.plans) || pricing.plans.length !== 3)
-        return sendJson(res, 400, { ok: false, error: "Pricing must have 3 plans." });
+      var pricing = cleanPricing(body.pricing);
+      if (!pricing)
+        return sendJson(res, 400, { ok: false, error: "Pricing needs 1 to 8 valid plans (name, price above 0, 1-24 months)." });
       await sb("alpha_settings", "POST",
         { key: "pricing", value: pricing, updated_at: new Date().toISOString() },
         { "Prefer": "resolution=merge-duplicates" });
@@ -305,10 +337,12 @@ var ADMIN_HTML = String.raw`
 
       <section data-admin-page="add" aria-labelledby="add-h" hidden>
         <div class="admin-page-head"><div><h1 id="add-h">Add Member</h1>
-        <p class="muted admin-sub">Write the username, choose plan and device limit (1, 2, 3 or a custom number), then Generate. A password and licence key are created and a ready copy-paste message appears below.</p></div></div>
+        <p class="muted admin-sub">Write the username, optional WhatsApp number, choose plan and device limit (1, 2, 3 or a custom number), then Generate. A password and licence key are created and a ready message appears below — Copy it, or Send on WhatsApp direct.</p></div></div>
         <section class="panel admin-panel">
         <form id="user-form" class="admin-form">
           <label>Username <input name="username" type="text" autocomplete="off" required placeholder="e.g. Ali"></label>
+          <label>WhatsApp number (optional) <input name="memberWhatsapp" type="tel" inputmode="tel" autocomplete="tel" placeholder="e.g. 0300 1234567">
+          <span class="muted small wa-field-hint" id="add-wa-hint">Optional. Pakistan 03xx or +92 number — a Send on WhatsApp button will appear after Generate. Empty is fine, Copy still works.</span></label>
           <div class="admin-two">
           <div class="dd-field">
             <span class="dd-label" id="plan-label">Plan</span>
@@ -345,13 +379,17 @@ var ADMIN_HTML = String.raw`
         </form>
         <div id="copy-card" class="copy-card" hidden>
           <div class="copy-head">
-            <strong>Copy this message and send it to the user</strong>
+            <strong>Send this message to the user</strong>
+            <span class="copy-actions">
             <button type="button" class="btn copy-btn" id="copy-msg-btn" aria-label="Copy message" title="Copy message">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               <span id="copy-msg-label">Copy</span>
             </button>
+            <a class="btn btn-wa send-wa-btn" id="send-wa-btn" target="_blank" rel="noopener" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.2 14.2c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.4 1.8 2.2 1.2 1.1 2.3 1.5 2.6 1.6.3.1.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.3z"/></svg><span>Send on WhatsApp</span></a>
+            </span>
           </div>
           <textarea id="copy-msg" class="copy-msg" readonly rows="16" aria-label="Message to send to the user"></textarea>
+          <p class="muted small" id="send-wa-hint"></p>
           <p class="muted small" id="copy-status" role="status" aria-live="polite"></p>
         </div>
         </section>
@@ -359,7 +397,7 @@ var ADMIN_HTML = String.raw`
 
       <section data-admin-page="pricing" aria-labelledby="pricing-h" hidden>
         <div class="admin-page-head"><div><h1 id="pricing-h">Memberships / Pricing</h1>
-        <p class="muted admin-sub">Change plan names, prices, duration, labels and payment method names. <span data-storage-note></span> Saved plans are used in Add Member, Edit Member and the copy message.</p></div></div>
+        <p class="muted admin-sub">Change plan names, prices, duration, labels and payment method names. Add your own membership plan, or delete a plan (at least 1 stays). <span data-storage-note></span> Saved plans are used in Add Member, Edit Member and the copy message.</p></div></div>
         <section class="panel admin-panel">
           <form id="pricing-form" class="admin-form">
             <div id="pricing-editor" class="pricing-editor"></div>
@@ -371,6 +409,7 @@ var ADMIN_HTML = String.raw`
               </div>
             </fieldset>
             <div class="btn-row">
+              <button class="btn" type="button" id="pricing-add">+ Add plan</button>
               <button class="btn btn-primary" type="submit">Save pricing</button>
               <button class="btn btn-danger" type="button" id="pricing-reset">Reset to defaults</button>
             </div>
@@ -444,6 +483,8 @@ var ADMIN_HTML = String.raw`
     <p class="muted small">Change devices, plan or expiry — for example if the client logged in on the wrong phone, or paid for more devices. <span data-storage-note></span></p>
     <form id="edit-form" class="admin-form">
       <label>Username <input name="username" type="text" autocomplete="off" required></label>
+      <label>WhatsApp number (optional) <input name="memberWhatsapp" type="tel" inputmode="tel" autocomplete="tel" placeholder="e.g. 0300 1234567">
+      <span class="muted small wa-field-hint">Optional. Pakistan 03xx or +92 number — enables the WhatsApp send button for this member.</span></label>
       <div class="admin-two">
       <div class="dd-field">
         <span class="dd-label" id="edit-plan-label">Plan</span>
@@ -479,21 +520,15 @@ var ADMIN_HTML = String.raw`
         <label>Expiry date <input name="expiry" type="date"></label>
       </div>
       <label class="check"><input name="recalc" type="checkbox" checked> Recalculate expiry from start date + plan duration when plan changes</label>
-      <div class="dd-field">
-        <span class="dd-label" id="edit-status-label">Status</span>
-        <div class="dd" data-dd="edit-status">
-          <button type="button" class="dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="edit-status-label edit-status-val">
-            <span class="dd-val" id="edit-status-val">Auto (from expiry date)</span>
-            <svg class="dd-chev" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
-          </button>
-          <div class="dd-menu" role="listbox" aria-labelledby="edit-status-label" hidden>
-            <button type="button" class="dd-opt" role="option" aria-selected="true" data-value=""><span>Auto (from expiry date)</span><span class="dd-check" aria-hidden="true">✓</span></button>
-            <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="active"><span>Active</span><span class="dd-check" aria-hidden="true">✓</span></button>
-            <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="paused"><span>Paused</span><span class="dd-check" aria-hidden="true">✓</span></button>
-            <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="expired"><span>Expired</span><span class="dd-check" aria-hidden="true">✓</span></button>
-          </div>
-          <input type="hidden" name="status" value="">
-        </div>
+      <div class="toggle-field">
+        <span class="dd-label">Member status</span>
+        <label class="toggle-row">
+          <input type="checkbox" name="activeToggle" checked>
+          <span class="toggle-switch" aria-hidden="true"></span>
+          <span class="toggle-text"><strong id="edit-active-label">Active</strong>
+          <span class="muted small">On = Active. Off = Deactivated (paused) — the member cannot use the licence until you activate again.</span></span>
+        </label>
+        <input type="hidden" name="status" value="">
       </div>
       <p class="muted small" id="edit-licence"></p>
       <div class="btn-row">
@@ -503,9 +538,13 @@ var ADMIN_HTML = String.raw`
       <p class="muted small" id="edit-status-msg" role="status" aria-live="polite"></p>
     </form>
     <div id="edit-copy-wrap" class="copy-card" hidden>
-      <div class="copy-head"><strong>Updated message — copy and send</strong>
-        <button type="button" class="btn copy-btn" id="edit-copy-btn" aria-label="Copy updated message"><span id="edit-copy-label">Copy</span></button></div>
+      <div class="copy-head"><strong>Updated message — copy or send</strong>
+        <span class="copy-actions">
+        <button type="button" class="btn copy-btn" id="edit-copy-btn" aria-label="Copy updated message"><span id="edit-copy-label">Copy</span></button>
+        <a class="btn btn-wa send-wa-btn" id="edit-send-wa-btn" target="_blank" rel="noopener" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.2 14.2c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.4 1.8 2.2 1.2 1.1 2.3 1.5 2.6 1.6.3.1.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.3z"/></svg><span>Send on WhatsApp</span></a>
+        </span></div>
       <textarea id="edit-copy-msg" class="copy-msg" readonly rows="14" aria-label="Updated message to send to the user"></textarea>
+      <p class="muted small" id="edit-send-wa-hint"></p>
       <div class="btn-row"><button type="button" class="btn btn-primary" data-edit-close>Done</button></div>
     </div>
   </div>
@@ -565,6 +604,43 @@ function toast(msg) {
   toastTimer = setTimeout(function () { t.hidden = true; }, 3400);
 }
 
+var WA_ICON = "<svg viewBox='0 0 24 24' width='18' height='18' fill='currentColor' aria-hidden='true'><path d='M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.2 14.2c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.4 1.8 2.2 1.2 1.1 2.3 1.5 2.6 1.6.3.1.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.3z'/></svg>";
+/* Optional member WhatsApp: Pakistan 03xx -> 923xx, +92 / spaces /
+   dashes accepted. Returns "" when empty, null when invalid. */
+function normalizeWhatsApp(raw) {
+  var d = String(raw || "").replace(/\D/g, "");
+  if (!d) return "";
+  if (d.indexOf("00") === 0) d = d.slice(2);
+  if (d.length === 11 && d.charAt(0) === "0") d = "92" + d.slice(1);
+  else if (d.length === 10 && d.charAt(0) === "3") d = "92" + d;
+  if (d.length < 10 || d.length > 15) return null;
+  if (d.indexOf("92") === 0 && d.length !== 12) return null;
+  return d;
+}
+function fmtWhatsApp(num) {
+  var d = normalizeWhatsApp(num);
+  if (!d) return "";
+  if (d.indexOf("92") === 0 && d.length === 12)
+    return "+92 " + d.slice(2, 5) + " " + d.slice(5);
+  return "+" + d;
+}
+function waSendLink(user, msg) {
+  var d = normalizeWhatsApp(user && user.whatsapp);
+  if (!d) return "";
+  return "https://wa.me/" + d + "?text=" + encodeURIComponent(msg);
+}
+function setWaButton(btn, hint, user, msg) {
+  if (!btn) return;
+  var link = waSendLink(user, msg);
+  if (link) {
+    btn.href = link; btn.hidden = false;
+    if (hint) hint.textContent = "Send on WhatsApp opens WhatsApp to " + fmtWhatsApp(user.whatsapp) + " with this full message ready. Copy also works.";
+  } else {
+    btn.removeAttribute("href"); btn.hidden = true;
+    if (hint) hint.textContent = "Optional: add the member WhatsApp number to enable Send on WhatsApp. Copy always works — paste it anywhere.";
+  }
+}
+
 /* ---------- Pages (Theme 1 sidebar / mobile bottom nav) ---------- */
 var currentPage = "dashboard";
 function showPage(name) {
@@ -597,20 +673,30 @@ function defaultPricing() {
     paymentMethods: ["Easypaisa", "JazzCash", "Bank Transfer"]
   };
 }
+/* Plans: owner can add own membership plans (1 to 8), delete any
+   plan (at least 1 stays), edit name/price/months/badge label. */
+var MAX_PLANS = 8;
+function normalizePricing(p) {
+  if (!p || !Array.isArray(p.plans) || !p.plans.length) return defaultPricing();
+  var seen = {};
+  var plans = p.plans.slice(0, MAX_PLANS).map(function (plan, i) {
+    plan = plan || {};
+    var id = String(plan.id || ("custom-" + (i + 1))).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 30) || ("custom-" + (i + 1));
+    if (seen[id]) id = id + "-" + (i + 1);
+    seen[id] = true;
+    return { id: id,
+      name: String(plan.name || ("Plan " + (i + 1))).slice(0, 60),
+      price: Math.max(0, Number(plan.price) || 0),
+      months: Math.max(1, Math.min(24, Math.floor(Number(plan.months) || 1))),
+      label: String(plan.label || "").slice(0, 40) };
+  });
+  return { plans: plans,
+    paymentMethods: Array.isArray(p.paymentMethods) ? p.paymentMethods.slice(0, 3).map(String) : defaultPricing().paymentMethods };
+}
 function loadPricing() {
   try {
     var p = JSON.parse(localStorage.getItem(PRICING_KEY) || "null");
-    if (p && Array.isArray(p.plans) && p.plans.length === 3) {
-      p.plans.forEach(function (plan, i) {
-        plan.id = defaultPricing().plans[i].id;
-        plan.name = String(plan.name || defaultPricing().plans[i].name);
-        plan.price = Math.max(0, Number(plan.price) || 0);
-        plan.months = Math.max(1, Math.min(24, Math.floor(Number(plan.months) || 1)));
-        plan.label = String(plan.label || "");
-      });
-      if (!Array.isArray(p.paymentMethods)) p.paymentMethods = defaultPricing().paymentMethods;
-      return p;
-    }
+    if (p && Array.isArray(p.plans) && p.plans.length) return normalizePricing(p);
   } catch (e) {}
   return defaultPricing();
 }
@@ -656,14 +742,14 @@ function mapServerMember(m) {
     devices: String(m.devices), start: m.start_date, expiry: m.expiry_date,
     statusOverride: m.status_override || "",
     licence: "AX-****-****-" + (m.licence_last4 || "????"),
-    licenceLast4: m.licence_last4 || "", server: true };
+    licenceLast4: m.licence_last4 || "", whatsapp: m.whatsapp_number || "", server: true };
 }
 function syncFromBackend() {
   return portalApi("data").then(function (data) {
     backendOn = true;
     usersCache = (data.members || []).map(mapServerMember);
     if (data.pricing && Array.isArray(data.pricing.plans)) {
-      pricing = data.pricing;
+      pricing = normalizePricing(data.pricing);
       savePricing();
       renderPricingEditor();
       rebuildPlanDropdowns();
@@ -681,7 +767,7 @@ function fmtPKR(n) { return Number(n || 0).toLocaleString("en-US"); }
 function planLabel(p) { return p.name + " — PKR " + fmtPKR(p.price); }
 function planById(id) {
   for (var i = 0; i < pricing.plans.length; i++) if (pricing.plans[i].id === id) return pricing.plans[i];
-  return pricing.plans[1];
+  return pricing.plans[0];
 }
 function paymentLine() {
   var names = pricing.paymentMethods.map(function (m) { return String(m || "").trim(); }).filter(Boolean);
@@ -691,6 +777,8 @@ function renderPricingEditor() {
   var box = $("pricing-editor"); if (!box) return;
   box.innerHTML = pricing.plans.map(function (p, i) {
     return "<fieldset><legend>" + esc(p.name || ("Plan " + (i + 1))) + "</legend>" +
+      "<div class='btn-row pricing-plan-actions'><button class='btn btn-danger' type='button' data-delete-plan='" + i + "'" +
+      (pricing.plans.length <= 1 ? " disabled title='At least 1 plan must stay'" : "") + ">Delete plan</button></div>" +
       "<label>Plan name <input data-pricing-plan='" + i + "' data-pricing-field='name' type='text' autocomplete='off' value='" + esc(p.name) + "'></label>" +
       "<div class='admin-three'>" +
       "<label>Price (PKR) <input data-pricing-plan='" + i + "' data-pricing-field='price' type='number' min='0' step='1' inputmode='numeric' value='" + esc(p.price) + "'></label>" +
@@ -708,7 +796,7 @@ function renderPricingEditor() {
 }
 function renderPricingPreview() {
   var box = $("pricing-preview"); if (!box) return;
-  box.innerHTML = "<div class='grid grid-3'>" + pricing.plans.map(function (p) {
+  box.innerHTML = "<div class='grid grid-3" + (pricing.plans.length > 3 ? " pricing-compact" : "") + "'>" + pricing.plans.map(function (p) {
     return "<section class='card price-card" + (p.label ? " popular" : "") + "'>" +
       (p.label ? "<span class='price-tag admin-price-tag'>" + esc(p.label) + "</span>" : "") +
       "<h3>" + esc(p.name) + "</h3><div class='price-amt'>PKR " + esc(fmtPKR(p.price)) + "</div>" +
@@ -718,11 +806,9 @@ function renderPricingPreview() {
   "<p class='muted small'>Preview. " + (backendOn ? "Saved pricing lives in Supabase." : "Backend unreachable: pricing is in this browser only.") + "</p>";
 }
 var pricingForm = $("pricing-form");
-if (pricingForm) pricingForm.addEventListener("submit", function (ev) {
-  ev.preventDefault();
-  var next = defaultPricing();
+function collectPricing() {
   var valid = true;
-  next.plans = pricing.plans.map(function (p, i) {
+  var plans = pricing.plans.map(function (p, i) {
     function val(field) {
       var el = pricingForm.querySelector("[data-pricing-plan='" + i + "'][data-pricing-field='" + field + "']");
       return el ? el.value.trim() : "";
@@ -731,11 +817,50 @@ if (pricingForm) pricingForm.addEventListener("submit", function (ev) {
     if (!name || !(price > 0) || !(months >= 1 && months <= 24)) valid = false;
     return { id: p.id, name: name, price: price, months: months, label: val("label") };
   });
+  return { valid: valid, plans: plans,
+    paymentMethods: [pricingForm.pay1.value.trim(), pricingForm.pay2.value.trim(), pricingForm.pay3.value.trim()] };
+}
+var pricingAdd = $("pricing-add");
+if (pricingAdd) pricingAdd.addEventListener("click", function () {
+  if (pricing.plans.length >= MAX_PLANS) {
+    $("pricing-status").textContent = "Maximum " + MAX_PLANS + " plans.";
+    return;
+  }
+  pricing = { plans: collectPricing().plans, paymentMethods: collectPricing().paymentMethods };
+  pricing.plans.push({ id: "custom-" + Date.now().toString(36), name: "Yearly", price: 14999, months: 12, label: "" });
+  renderPricingEditor();
+  var nameEl = pricingForm.querySelector("[data-pricing-plan='" + (pricing.plans.length - 1) + "'][data-pricing-field='name']");
+  if (nameEl) { nameEl.focus(); nameEl.select(); }
+  $("pricing-status").textContent = "New plan added below — edit name, price, months and label, then Save pricing.";
+});
+var pricingEditorBox = $("pricing-editor");
+if (pricingEditorBox) pricingEditorBox.addEventListener("click", function (ev) {
+  var btn = ev.target.closest ? ev.target.closest("[data-delete-plan]") : null;
+  if (!btn || btn.disabled) return;
+  if (pricing.plans.length <= 1) {
+    $("pricing-status").textContent = "At least 1 plan must stay.";
+    return;
+  }
+  var idx = Number(btn.getAttribute("data-delete-plan"));
+  var collected = collectPricing();
+  var removed = collected.plans[idx];
+  collected.plans.splice(idx, 1);
+  pricing = { plans: collected.plans, paymentMethods: collected.paymentMethods };
+  renderPricingEditor();
+  rebuildPlanDropdowns();
+  $("pricing-status").textContent = "Plan deleted: " + (removed ? removed.name : "") + " — press Save pricing to save in Supabase.";
+});
+if (pricingForm) pricingForm.addEventListener("submit", function (ev) {
+  ev.preventDefault();
+  var next = defaultPricing();
+  var collected = collectPricing();
+  var valid = collected.valid && collected.plans.length >= 1;
+  next.plans = collected.plans;
   if (!valid) {
     $("pricing-status").textContent = "Check every plan: name, price above 0, duration 1–24 months.";
     return;
   }
-  next.paymentMethods = [pricingForm.pay1.value.trim(), pricingForm.pay2.value.trim(), pricingForm.pay3.value.trim()];
+  next.paymentMethods = collected.paymentMethods;
   pricing = next;
   var ok = savePricing();
   renderPricingEditor();
@@ -908,7 +1033,7 @@ function fmtDate(iso) {
   return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
 function memberStatus(u) {
-  if (u.statusOverride === "paused") return { key: "paused", label: "Paused", cls: "pill-blue" };
+  if (u.statusOverride === "paused") return { key: "paused", label: "Deactivated", cls: "pill-red" };
   if (u.statusOverride === "expired") return { key: "expired", label: "Expired", cls: "pill-red" };
   if (u.statusOverride === "active") return { key: "active", label: "Active", cls: "pill-green" };
   var exp = parseIso(u.expiry);
@@ -951,9 +1076,15 @@ function memberRows(users, indexes) {
     var pw = u.password ?
       "<span class='pw-row'><code class='pw-mask' data-pw='" + i + "'>••••••••</code>" +
       "<button class='btn pw-toggle' type='button' data-pw-show='" + i + "'>Show</button></span>" : "";
+    var waNum = normalizeWhatsApp(u.whatsapp);
+    var waLine = waNum ? "<span class='member-wa-num'>WhatsApp: " + esc(fmtWhatsApp(waNum)) + "</span>" : "";
+    var waBtn = waNum && u.password ?
+      "<a class='btn member-act btn-wa member-wa' target='_blank' rel='noopener' href='" +
+      esc(waSendLink(u, buildMessage(u))) + "' aria-label='Send message to " + esc(u.username) +
+      " on WhatsApp'>" + WA_ICON + "<span>WhatsApp</span></a>" : "";
     return "<tr>" +
       "<td data-label='S.No'>" + (pos + 1) + "</td>" +
-      "<td data-label='Member'><strong>" + esc(u.username) + "</strong>" + pw + "</td>" +
+      "<td data-label='Member'><strong>" + esc(u.username) + "</strong>" + waLine + pw + "</td>" +
       "<td data-label='Plan'>" + esc(u.plan) + "</td>" +
       "<td data-label='Devices'>" + esc(u.devices) + "</td>" +
       "<td data-label='Start'>" + esc(fmtDate(u.start)) + "</td>" +
@@ -962,7 +1093,10 @@ function memberRows(users, indexes) {
       "<td data-label='Status'><span class='pill " + st.cls + "'>" + st.label + "</span></td>" +
       "<td data-label='Actions' class='member-actions'>" +
         "<button class='btn member-act' type='button' data-user-edit='" + i + "'>Edit</button>" +
-        (u.password ? "<button class='btn member-act' type='button' data-user-copy='" + i + "'>Copy</button>" : "") +
+        (u.password ? "<button class='btn member-act' type='button' data-user-copy='" + i + "'>Copy</button>" : "") + waBtn +
+        "<button class='btn member-act " + (u.statusOverride === "paused" ? "btn-wa" : "btn-danger") +
+          "' type='button' data-user-toggle='" + i + "'>" +
+          (u.statusOverride === "paused" ? "Activate" : "Deactivate") + "</button>" +
         "<button class='btn btn-danger member-act' type='button' data-user-del='" + i + "'>Delete</button>" +
       "</td></tr>";
   }).join("");
@@ -974,10 +1108,32 @@ function membersTable(users, indexes, emptyText) {
     "<th>Licence key</th><th>Status</th><th>Actions</th></tr></thead><tbody>" +
     memberRows(users, indexes) + "</tbody></table></div>";
 }
+function updateMemberServer(u) {
+  if (!backendOn || !u.id) return;
+  portalApi("member_update", { id: u.id, username: u.username, plan: u.plan,
+    planId: u.planId, planMonths: u.planMonths, devices: Number(u.devices),
+    whatsapp: u.whatsapp || "", start: u.start, expiry: u.expiry,
+    statusOverride: u.statusOverride || "" })
+    .catch(function (err) { toast("Supabase update failed: " + err.message); });
+}
 function bindMemberActions(box) {
   if (!box) return;
   box.querySelectorAll("[data-user-edit]").forEach(function (btn) {
     btn.addEventListener("click", function () { openEdit(Number(btn.getAttribute("data-user-edit"))); });
+  });
+  box.querySelectorAll("[data-user-toggle]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var users = loadUsers(), u = users[Number(btn.getAttribute("data-user-toggle"))];
+      if (!u) return;
+      u.statusOverride = u.statusOverride === "paused" ? "active" : "paused";
+      saveUsers(users);
+      updateMemberServer(u);
+      renderUsers();
+      var msg = u.statusOverride === "paused" ? "Member deactivated: " + u.username :
+        "Member activated: " + u.username;
+      if ($("user-status")) $("user-status").textContent = msg;
+      toast(msg);
+    });
   });
   box.querySelectorAll("[data-user-del]").forEach(function (btn) {
     btn.addEventListener("click", function () { openDelete(Number(btn.getAttribute("data-user-del"))); });
@@ -1033,7 +1189,8 @@ function renderUsers() {
       if (!q) return true;
       var u = users[i];
       return String(u.username).toLowerCase().indexOf(q) >= 0 ||
-        String(u.licence).toLowerCase().indexOf(q) >= 0;
+        String(u.licence).toLowerCase().indexOf(q) >= 0 ||
+        String(u.whatsapp || "").indexOf(q.replace(/\D/g, "")) >= 0 && q.replace(/\D/g, "");
     });
     box.innerHTML = membersTable(users, indexes,
       users.length ? "No member matches this search." : "No members yet. Use Add Member to create the first account.");
@@ -1045,7 +1202,7 @@ if (searchInput) searchInput.addEventListener("input", renderUsers);
 
 /* ---------- Add member ---------- */
 var userForm = $("user-form");
-var planDd = null, devicesDd = null, editPlanDd = null, editDevicesDd = null, editStatusDd = null;
+var planDd = null, devicesDd = null, editPlanDd = null, editDevicesDd = null;
 function planOptions() {
   return pricing.plans.map(function (p) {
     return { value: p.id, label: planLabel(p) + (p.label ? " · " + p.label : ""), months: p.months };
@@ -1071,6 +1228,7 @@ if (userForm) {
 function showCopyCard(user) {
   var card = $("copy-card"), box = $("copy-msg");
   box.value = buildMessage(user);
+  setWaButton($("send-wa-btn"), $("send-wa-hint"), user, box.value);
   $("copy-status").textContent = "";
   $("copy-msg-label").textContent = "Copy";
   card.hidden = false;
@@ -1087,6 +1245,14 @@ if (copyBtn) copyBtn.addEventListener("click", function () {
     if (!ok) { box.focus(); box.select(); }
   });
 });
+if (userForm && userForm.memberWhatsapp) userForm.memberWhatsapp.addEventListener("input", function () {
+  var hint = $("add-wa-hint"); if (!hint) return;
+  var raw = userForm.memberWhatsapp.value.trim();
+  var norm = normalizeWhatsApp(raw);
+  hint.textContent = !raw ? "Optional. Pakistan 03xx or +92 number — a Send on WhatsApp button will appear after Generate. Empty is fine, Copy still works." :
+    norm ? "WhatsApp: " + fmtWhatsApp(norm) + " — Send on WhatsApp button will appear after Generate." :
+    "That number looks incomplete — write it like 0300 1234567 or +92 300 1234567, or leave it empty.";
+});
 if (userForm) userForm.addEventListener("submit", function (ev) {
   ev.preventDefault();
   var username = userForm.username.value.trim();
@@ -1097,6 +1263,12 @@ if (userForm) userForm.addEventListener("submit", function (ev) {
     userForm.customDevices.focus();
     return;
   }
+  var whatsapp = normalizeWhatsApp(userForm.memberWhatsapp ? userForm.memberWhatsapp.value : "");
+  if (whatsapp === null) {
+    $("add-status").textContent = "WhatsApp number looks incomplete — write it like 0300 1234567 or +92 300 1234567, or leave it empty.";
+    if (userForm.memberWhatsapp) userForm.memberWhatsapp.focus();
+    return;
+  }
   var plan = planById(userForm.plan.value);
   var today = new Date();
   var expiry = userForm.expiry.value || isoDate(addMonths(today, plan.months));
@@ -1104,7 +1276,7 @@ if (userForm) userForm.addEventListener("submit", function (ev) {
   if (backendOn) {
     $("add-status").textContent = "Saving to Supabase…";
     portalApi("member_create", { username: username, plan: planLabel(plan),
-      planId: plan.id, planMonths: plan.months, devices: devices,
+      planId: plan.id, planMonths: plan.months, devices: devices, whatsapp: whatsapp,
       start: start, expiry: expiry }).then(function (data) {
       var user = mapServerMember(data.member);
       user.licence = data.licence; /* plaintext shown once, here only */
@@ -1117,6 +1289,7 @@ if (userForm) userForm.addEventListener("submit", function (ev) {
       toast("Member added: " + username);
       showCopyCard(user);
       userForm.username.value = "";
+      if (userForm.memberWhatsapp) userForm.memberWhatsapp.value = "";
     }).catch(function (err) {
       $("add-status").textContent = "Supabase save failed: " + err.message;
     });
@@ -1124,7 +1297,7 @@ if (userForm) userForm.addEventListener("submit", function (ev) {
   }
   var users = loadUsers();
   var user = { username: username, password: makePassword(username), plan: planLabel(plan),
-    planId: plan.id, planMonths: plan.months, devices: String(devices),
+    planId: plan.id, planMonths: plan.months, devices: String(devices), whatsapp: whatsapp,
     start: start, expiry: expiry, statusOverride: "",
     licence: licenceKey(), created: new Date().toISOString() };
   users.unshift(user);
@@ -1136,6 +1309,7 @@ if (userForm) userForm.addEventListener("submit", function (ev) {
   if (ok) toast("Member added: " + username);
   showCopyCard(user);
   userForm.username.value = "";
+  if (userForm.memberWhatsapp) userForm.memberWhatsapp.value = "";
 });
 
 /* ---------- Edit member ---------- */
@@ -1150,7 +1324,10 @@ if (editForm) {
     $("edit-custom-wrap").hidden = !custom;
     if (custom) editForm.customDevices.focus();
   });
-  editStatusDd = initDropdown(editForm.querySelector("[data-dd=edit-status]"), null);
+  if (editForm.activeToggle) editForm.activeToggle.addEventListener("change", function () {
+    editForm.status.value = editForm.activeToggle.checked ? "active" : "paused";
+    $("edit-active-label").textContent = editForm.activeToggle.checked ? "Active" : "Deactivated";
+  });
   editForm.start.addEventListener("change", function () {
     if (editForm.recalc.checked) recalcEditExpiry();
   });
@@ -1165,6 +1342,7 @@ function openEdit(index) {
   editIndex = index;
   editOriginalPlan = u.planId || "";
   editForm.username.value = u.username || "";
+  if (editForm.memberWhatsapp) editForm.memberWhatsapp.value = u.whatsapp ? fmtWhatsApp(u.whatsapp) : "";
   var planId = u.planId;
   if (!planId) {
     planId = "three";
@@ -1175,7 +1353,11 @@ function openEdit(index) {
   editForm.start.value = u.start || isoDate(new Date());
   editForm.expiry.value = u.expiry || "";
   editForm.recalc.checked = true;
-  editStatusDd.setValue(u.statusOverride || "");
+  editForm.status.value = u.statusOverride || "";
+  if (editForm.activeToggle) {
+    editForm.activeToggle.checked = u.statusOverride !== "paused";
+    $("edit-active-label").textContent = editForm.activeToggle.checked ? "Active" : "Deactivated";
+  }
   $("edit-licence").textContent = "Licence key: " + (u.licence || "—") +
     (u.password ? " · Password follows the rule username + 1234 and updates if the username changes." : "");
   $("edit-status-msg").textContent = "";
@@ -1204,8 +1386,15 @@ if (editForm) editForm.addEventListener("submit", function (ev) {
     editForm.customDevices.focus();
     return;
   }
+  var whatsapp = normalizeWhatsApp(editForm.memberWhatsapp ? editForm.memberWhatsapp.value : "");
+  if (whatsapp === null) {
+    $("edit-status-msg").textContent = "WhatsApp number looks incomplete — write it like 0300 1234567 or +92 300 1234567, or leave it empty.";
+    if (editForm.memberWhatsapp) editForm.memberWhatsapp.focus();
+    return;
+  }
   var plan = planById(editForm.plan.value);
   u.username = username;
+  u.whatsapp = whatsapp;
   u.plan = planLabel(plan);
   u.planId = plan.id;
   u.planMonths = plan.months;
@@ -1213,12 +1402,13 @@ if (editForm) editForm.addEventListener("submit", function (ev) {
   u.start = editForm.start.value || u.start || isoDate(new Date());
   if (editForm.recalc.checked && editOriginalPlan && editOriginalPlan !== plan.id) recalcEditExpiry();
   u.expiry = editForm.expiry.value || u.expiry;
-  u.statusOverride = editForm.status.value || "";
+  u.statusOverride = editForm.activeToggle && !editForm.activeToggle.checked ? "paused" :
+    (u.statusOverride === "paused" ? "active" : (editForm.status.value === "active" ? "active" : u.statusOverride || ""));
   u.password = makePassword(username);
   var ok = saveUsers(users);
   if (backendOn && u.id) {
     portalApi("member_update", { id: u.id, username: username, plan: u.plan,
-      planId: u.planId, planMonths: u.planMonths, devices: devices,
+      planId: u.planId, planMonths: u.planMonths, devices: devices, whatsapp: whatsapp,
       start: u.start, expiry: u.expiry, statusOverride: u.statusOverride })
       .catch(function (err) { toast("Supabase update failed: " + err.message); });
   }
@@ -1228,6 +1418,7 @@ if (editForm) editForm.addEventListener("submit", function (ev) {
     "Could not save in this browser.";
   if (ok) toast("Member updated: " + username + " · " + devices + " device(s)");
   $("edit-copy-msg").value = buildMessage(u);
+  setWaButton($("edit-send-wa-btn"), $("edit-send-wa-hint"), u, $("edit-copy-msg").value);
   $("edit-copy-label").textContent = "Copy";
   $("edit-copy-wrap").hidden = false;
   $("edit-copy-wrap").scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1320,7 +1511,7 @@ function preview() {
     "<p class='muted small'>Brand preview</p><h3>" + esc(cfg.brand) + "</h3><p class='muted'>" + esc(cfg.tagline || "") + "</p>" +
     "<p class='muted small'>WhatsApp: " + (cfg.whatsappNumber ? esc(cfg.ownerName || "") + " (owner)" : "not set — buttons stay hidden") +
     " · Pricing section: " + (cfg.features && cfg.features.pricing === false ? "hidden" : "shown") + "</p>" +
-    "<div class='grid grid-3'>" + pricing.plans.map(function (p) {
+    "<div class='grid grid-3" + (pricing.plans.length > 3 ? " pricing-compact" : "") + "'>" + pricing.plans.map(function (p) {
       return "<section class='card price-card" + (p.label ? " popular" : "") + "'>" +
         (p.label ? "<span class='price-tag admin-price-tag'>" + esc(p.label) + "</span>" : "") +
         "<h3>" + esc(p.name) + "</h3><div class='price-amt'>PKR " + esc(fmtPKR(p.price)) + "</div>" +
@@ -1416,4 +1607,4 @@ module.exports = async function handler(req, res) {
 module.exports._test = { sha256: sha256, normUser: normUser, makeSession: makeSession,
   validSession: validSession, sessionCookie: sessionCookie, PORTAL_PATH: PORTAL_PATH,
   loginPage: loginPage, adminPage: adminPage, genLicence: genLicence,
-  cleanMember: cleanMember, sbReady: sbReady };
+  cleanMember: cleanMember, cleanPricing: cleanPricing, normalizeWhatsApp: normalizeWhatsApp, sbReady: sbReady };

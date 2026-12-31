@@ -32,15 +32,23 @@ signals. Bearish setups simply show as no-buy/watching. Signals only.
   (S.No, member, plan, devices, start, expiry, licence key, status)
   with Edit / Copy / Delete on mobile and desktop. Edit changes
   username, plan, device limit (1, 2, 3 or custom any number),
-  start/expiry and status (auto/active/paused/expired), then shows
+  start/expiry and a clear Active/Deactivated toggle (saved as
+  status_override active/paused in Supabase; quick Activate/
+  Deactivate button also in the Members list, badge and dashboard
+  active count update), then shows
   an updated copy message; Delete asks for confirmation first.
   Memberships/Pricing editor changes plan names, PKR prices,
   duration months, Popular/Best value labels and payment method
-  names, with save/reset defaults and plan-card preview; saved
+  names; Add plan creates an own membership plan (1-8 plans),
+  Delete plan removes one (at least 1 stays), with save/reset
+  defaults and plan-card preview (compact cards when 4+ plans);
+  saved
   plans feed Add Member, Edit Member and copy messages. Pricing
   edits persist in Supabase; public website pricing reads its
   built-in defaults until user login activation.
-  Add-user flow: username + plan + device limit (1, 2, 3 or a custom
+  Add-user flow: username + optional member WhatsApp number
+  (Pakistan 03xx normalised to 923xx, stored in Supabase
+  alpha_members.whatsapp_number) + plan + device limit (1, 2, 3 or a custom
   number 1-100) with dark custom dropdowns matching the site
   background; Generate auto-creates the member password (username with spaces
   removed + 1234, e.g. Ali1234 — simple by owner rule, so the
@@ -49,8 +57,13 @@ signals. Bearish setups simply show as no-buy/watching. Signals only.
   key, start date today and expiry auto from the plan (override
   allowed), then shows a copy-paste message (public website link,
   username, password, licence key, plan, devices, start + expiry
-  dates, payment method names) with a copy icon. The admin link is
-  never in that message.
+  dates, payment method names) with a copy icon and, when a WhatsApp
+  number was given, a green Send on WhatsApp button opening wa.me
+  with the same full message. Members list and Edit also show the
+  number and a WhatsApp button (existing members: licence shown
+  masked/unchanged, full key only at generation). Copy-paste always
+  works when no number is given. The admin link is never in that
+  message.
 - User sign-in theme + logged-in shell (Pricing replaced by Settings
   with licence time remaining/expiry and owner/developer WhatsApp)
   are built ready hidden in Blood (`blood/site_portal.blood`) and are
