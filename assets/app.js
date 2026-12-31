@@ -1906,6 +1906,8 @@ function viewCoin(sym, methodId) {
     "<p class='lead'><span class='big-price' id='coin-live-price'>" + fmtPrice(t.price) + "</span> <span class='" + (t.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(t.change) + " 24h</span></p>" +
     "<p class='muted'>24h volume $" + fmtVol(t.quoteVol) + " · 1H RSI " + fix1(r.now) + " · Checked " + ago(state.lastCheck) + "</p>" +
     "<p class='muted small'>" + (HALAL_CONFIRMED[base(sym)] ? "Halal-screened: confirmed by multiple screening sources. Screening research, not a fatwa." : HALAL_SET[base(sym)] ? "Halal-screened: single-source listing, scholars differ. Screening research, not a fatwa." : "Not in the halal-screened list.") + "</p>" +
+    "<section class='panel' style='margin-top:18px'><h2>Checklists</h2>" + methodHtml + "</section>" +
+    "<h2 style='margin-top:22px'>Chart</h2>" +
     "<div class='chips'>" + tfs + "</div>" +
     (candles.length ? "<div class='chart-wrap' id='chart-wrap'>" +
       "<div class='chart-fs-head'><span class='chart-fs-title'>" + esc(base(sym)) + "/USDT <b id='chart-fs-price'>" + fmtPrice(t.price) + "</b> <span class='muted' id='chart-fs-tf'>" + coinTf.toUpperCase() + "</span></span><div class='chips chart-fs-tfs'>" + tfs + "</div></div>" +
@@ -1915,7 +1917,6 @@ function viewCoin(sym, methodId) {
       "<button type='button' class='chart-fs-close' id='chart-fs-close' title='Exit full screen' aria-label='Exit full screen' hidden><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><path d='M18 6 6 18'/><path d='m6 6 12 12'/></svg></button>" +
       "</div></div>"
                     : "<div class='empty'>Candles for " + coinTf.toUpperCase() + " are loading\u2026</div>") +
-    "<section class='panel' style='margin-top:18px'><h2>Checklists</h2>" + methodHtml + "</section>" +
     "<section class='panel'><h2>Signal history (this session)</h2>" +
     (history ? "<div class='table-wrap'><table><thead><tr><th>Method</th><th>Side</th><th>When</th><th class='num'>Price</th></tr></thead><tbody>" + history + "</tbody></table></div>"
              : "<div class='empty'>No confirmed signal for this coin in this session yet.</div>") + "</section>";
