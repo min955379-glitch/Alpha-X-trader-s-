@@ -271,7 +271,7 @@ var ADMIN_HTML = String.raw`
   <div class="admin-main-wrap">
     <header class="admin-topbar">
       <span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 L12 5 L19 19 M8.5 14 H15.5"/></svg></span><span class="brand-name">Alpha-X-trader-s-</span></span>
-      <span class="live-pill"><span class="dot dot-amber"></span><span id="backend-pill">Admin Portal</span></span>
+      <span class="live-pill"><span class="dot dot-amber" id="backend-dot"></span><span id="backend-pill">Admin Portal</span></span>
       <form method="post" action="/saad-owner-portal-8k4m" class="admin-logout"><input type="hidden" name="action" value="logout"><button class="btn" type="submit">Log out</button></form>
     </header>
     <main class="view admin-view">
@@ -279,11 +279,7 @@ var ADMIN_HTML = String.raw`
         <div class="admin-page-head"><div><h1 id="dash-h">Dashboard</h1>
         <p class="muted admin-sub">Members, licences and expiry at a glance.</p></div>
         <button type="button" class="btn btn-primary" data-admin-goto="add">＋ Add member</button></div>
-        <div class="notice notice-amber" role="status">
-          <strong>Owner portal.</strong> Protected by the owner sign-in.
-          <span data-storage-note>Checking Supabase backend…</span>
-          User login is not activated on the public website yet.
-        </div>
+        <p class="admin-status-line" role="status"><span class="dot dot-amber" id="dash-dot"></span><span data-storage-note>Checking backend…</span></p>
         <div class="admin-stats">
           <div class="admin-stat"><span>Total members</span><b id="stat-total">0</b></div>
           <div class="admin-stat"><span>Active</span><b class="stat-green" id="stat-active">0</b></div>
@@ -309,7 +305,7 @@ var ADMIN_HTML = String.raw`
 
       <section data-admin-page="add" aria-labelledby="add-h" hidden>
         <div class="admin-page-head"><div><h1 id="add-h">Add Member</h1>
-        <p class="muted admin-sub">Write the username, choose plan and device limit (1, 2, 3 or a custom number), then Generate. A password and licence key are created and a ready copy-paste message appears below. <span data-storage-note></span> User login is not activated on the live website yet.</p></div></div>
+        <p class="muted admin-sub">Write the username, choose plan and device limit (1, 2, 3 or a custom number), then Generate. A password and licence key are created and a ready copy-paste message appears below.</p></div></div>
         <section class="panel admin-panel">
         <form id="user-form" class="admin-form">
           <label>Username <input name="username" type="text" autocomplete="off" required placeholder="e.g. Ali"></label>
@@ -640,9 +636,8 @@ function portalApi(action, payload) {
   });
 }
 function storageNote() {
-  return backendOn ?
-    "Saved in Supabase (server database). Licence keys are stored hashed; the full key is shown only once at generation." :
-    "Backend unreachable — saved in this browser only (local storage fallback).";
+  return backendOn ? "Supabase connected" :
+    "Local fallback — this browser only";
 }
 function refreshStorageLabels() {
   document.querySelectorAll("[data-storage-note]").forEach(function (el) {
@@ -650,6 +645,10 @@ function refreshStorageLabels() {
   });
   var pill = $("backend-pill");
   if (pill) pill.textContent = backendOn ? "Supabase connected" : "Local fallback";
+  ["backend-dot", "dash-dot"].forEach(function (id) {
+    var dot = $(id);
+    if (dot) dot.className = "dot" + (backendOn ? " on" : " dot-amber");
+  });
 }
 function mapServerMember(m) {
   return { id: m.id, username: m.username, password: makePassword(m.username),
@@ -969,7 +968,7 @@ function memberRows(users, indexes) {
   }).join("");
 }
 function membersTable(users, indexes, emptyText) {
-  if (!indexes.length) return "<p class='muted small'>" + esc(emptyText) + "</p>";
+  if (!indexes.length) return "<div class='empty admin-empty'>" + esc(emptyText) + "</div>";
   return "<div class='members-tablewrap'><table class='members-table'><thead><tr>" +
     "<th>S.No</th><th>Member</th><th>Plan</th><th>Devices</th><th>Start</th><th>Expiry</th>" +
     "<th>Licence key</th><th>Status</th><th>Actions</th></tr></thead><tbody>" +
@@ -1037,7 +1036,7 @@ function renderUsers() {
         String(u.licence).toLowerCase().indexOf(q) >= 0;
     });
     box.innerHTML = membersTable(users, indexes,
-      users.length ? "No member matches this search." : "No users added in this browser yet.");
+      users.length ? "No member matches this search." : "No members yet. Use Add Member to create the first account.");
     bindMemberActions(box);
   }
 }

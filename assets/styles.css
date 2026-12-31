@@ -592,6 +592,8 @@ body.chart-fs-open{overscroll-behavior:none}
 .admin-sub{margin:4px 0 0;max-width:760px;line-height:1.55}
 .admin-page-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-bottom:16px}
 .admin-page-head .btn{min-height:48px}
+.admin-status-line{display:inline-flex;align-items:center;gap:8px;margin:0 0 14px;padding:7px 13px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--muted);font-size:12.5px;font-weight:700}
+.admin-empty{padding:20px 16px;font-size:14px}
 .admin-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
 .admin-stat{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
 .admin-stat span{color:var(--muted);font-size:12.5px;font-weight:700;display:block}
