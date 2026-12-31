@@ -19,10 +19,10 @@ const SITE_CONFIG = {
   pricing: {
     monthly: { title: "Monthly", price: "PKR 1,499", period: "per month", note: "Cancel any time", popular: false },
     threeMonth: { title: "3 months", price: "PKR 3,999", period: "for 3 months", note: "PKR 1,333 a month, save 11%", popular: true },
-    sixMonth: { title: "6 months", price: "PKR 7,999", period: "for 6 months", note: "PKR 1,333 a month, save 11%", popular: false },
+    sixMonth: { title: "6 months", price: "PKR 7,999", period: "for 6 months", note: "PKR 1,333 a month \u2014 same monthly price as 3 months, longer access", popular: false },
     includes: [
       "Full access to every scanner",
-      "Halal-screened coins only",
+      "All Binance USDT coins, with halal-screened filter",
       "RSI heatmap with all zones",
       "Live Binance market data",
       "Regular updates",

@@ -50,6 +50,26 @@ function clientIp(req) {
   var fwd = (req.headers && req.headers["x-forwarded-for"]) || "";
   return String(fwd).split(",")[0].trim() || (req.socket && req.socket.remoteAddress) || "unknown";
 }
+var dataHits = new Map();
+function dataRateOk(ip) {
+  var now = Date.now(), rec = dataHits.get(ip);
+  if (!rec || now - rec.first > 60000) { rec = { first: now, n: 0 }; dataHits.set(ip, rec); }
+  if (dataHits.size > 5000) dataHits.clear();
+  rec.n += 1;
+  return rec.n <= 180;
+}
+function csrfOk(req, body) {
+  var site = (req.headers && req.headers["sec-fetch-site"]) || "";
+  if (site && site !== "same-origin" && site !== "none") return false;
+  var origin = (req.headers && (req.headers.origin || req.headers.referer)) || "";
+  var host = (req.headers && req.headers.host) || "";
+  if (origin && host) {
+    try { if (new URL(origin).host !== host) return false; } catch (e) { return false; }
+  }
+  if (body.action && body.action !== "login" && body.action !== "logout")
+    return (req.headers && req.headers["x-alpha-admin"]) === "1";
+  return true;
+}
 function rateState(ip) {
   var now = Date.now();
   var rec = attempts.get(ip);
@@ -80,14 +100,24 @@ function adminPage() {
 var SB_URL = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
 var SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
 function sbReady() { return !!(SB_URL && SB_KEY); }
+var sbCache = { at: 0, data: null };
+try { var _undici = require("undici");
+  if (_undici && _undici.Agent && _undici.setGlobalDispatcher)
+    _undici.setGlobalDispatcher(new _undici.Agent({ keepAliveTimeout: 30000, connections: 8 }));
+} catch (e) {}
 async function sb(path, method, body, extraHeaders) {
   var headers = { "apikey": SB_KEY, "Authorization": "Bearer " + SB_KEY,
-    "Content-Type": "application/json" };
+    "Content-Type": "application/json", "Connection": "keep-alive" };
   Object.keys(extraHeaders || {}).forEach(function (k) { headers[k] = extraHeaders[k]; });
-  var r = await fetch(SB_URL + "/rest/v1/" + path, {
-    method: method || "GET", headers: headers,
-    body: body === undefined ? undefined : JSON.stringify(body)
-  });
+  var ctrl = new AbortController();
+  var timer = setTimeout(function () { ctrl.abort(); }, 8000);
+  var r;
+  try {
+    r = await fetch(SB_URL + "/rest/v1/" + path, {
+      method: method || "GET", headers: headers, signal: ctrl.signal,
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+  } finally { clearTimeout(timer); }
   var text = await r.text();
   var data = null;
   try { data = text ? JSON.parse(text) : null; } catch (e) {}
@@ -119,6 +149,11 @@ function cleanMember(body) {
   var whatsapp = normalizeWhatsApp(body.whatsapp);
   if (!username || !devices || whatsapp === null || !dateRe.test(body.start || "") || !dateRe.test(body.expiry || ""))
     return null;
+  var startD = new Date(body.start + "T00:00:00Z"), expiryD = new Date(body.expiry + "T00:00:00Z");
+  if (isNaN(startD.getTime()) || isNaN(expiryD.getTime()) ||
+      startD.toISOString().slice(0, 10) !== body.start ||
+      expiryD.toISOString().slice(0, 10) !== body.expiry ||
+      expiryD <= startD) return null;
   var status = ["", "active", "paused", "expired"].indexOf(body.statusOverride || "") >= 0 ?
     (body.statusOverride || "") : "";
   return { username: username,
@@ -137,7 +172,7 @@ function cleanPricing(p) {
     var plan = p.plans[i] || {};
     var name = String(plan.name || "").trim().slice(0, 60);
     var price = Number(plan.price), months = Math.floor(Number(plan.months));
-    if (!name || !(price > 0) || !(months >= 1 && months <= 24)) return null;
+    if (!name || !(price > 0) || price > 10000000 || !(months >= 1 && months <= 24)) return null;
     var id = String(plan.id || ("custom-" + (i + 1))).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 30) || ("custom-" + (i + 1));
     if (seen[id]) id = id + "-" + (i + 1);
     seen[id] = true;
@@ -163,13 +198,23 @@ function sendJson(res, status, obj) {
 }
 async function handleDataAction(req, res, body) {
   if (!sbReady()) return sendJson(res, 503, { ok: false, error: "Backend not configured" });
+  if (body.action !== "data") sbCache = { at: 0, data: null };
   try {
     if (body.action === "data") {
-      var members = await sb("alpha_members?select=*&order=created_at.desc");
-      var settings = await sb("alpha_settings?key=eq.pricing&select=value");
-      return sendJson(res, 200, { ok: true, backend: "supabase",
-        members: (members || []).map(publicMember),
-        pricing: settings && settings[0] ? settings[0].value : null });
+      if (sbCache.data && Date.now() - sbCache.at < 5000)
+        return sendJson(res, 200, sbCache.data);
+      var t0 = Date.now();
+      var cols = "id,username,plan,plan_id,plan_months,devices,start_date,expiry_date,status_override,whatsapp_number,licence_last4";
+      var pair = await Promise.all([
+        sb("alpha_members?select=" + cols + "&order=created_at.desc"),
+        sb("alpha_settings?key=eq.pricing&select=value")
+      ]);
+      var out = { ok: true, backend: "supabase",
+        members: (pair[0] || []).map(publicMember),
+        pricing: pair[1] && pair[1][0] ? pair[1][0].value : null,
+        ms: Date.now() - t0 };
+      sbCache = { at: Date.now(), data: out };
+      return sendJson(res, 200, out);
     }
     if (body.action === "member_create") {
       var row = cleanMember(body);
@@ -224,9 +269,10 @@ function readBody(req) {
       try { return resolve(JSON.parse(req.body)); } catch (e) {}
       return resolve(Object.fromEntries(new URLSearchParams(req.body)));
     }
-    var chunks = [], size = 0;
-    req.on("data", function (c) { size += c.length; if (size <= 16384) chunks.push(c); });
+    var chunks = [], size = 0, tooBig = false;
+    req.on("data", function (c) { size += c.length; if (size <= 16384) chunks.push(c); else tooBig = true; });
     req.on("end", function () {
+      if (tooBig) return resolve({ action: "__too_big" });
       var text = Buffer.concat(chunks).toString("utf8");
       try { return resolve(JSON.parse(text)); } catch (e) {}
       resolve(Object.fromEntries(new URLSearchParams(text)));
@@ -243,6 +289,7 @@ var LOGIN_HTML = String.raw`
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#0b0f17">
 <title>Alpha-X-trader-s- — Owner Portal</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23161d2e'/%3E%3Cpath d='M18 44 L32 18 L46 44 M24 34 H40' stroke='%231fd1a3' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
 :root{--bg:#0b0f17;--bg-2:#111726;--panel:#161d2e;--panel-2:#1c2438;--line:#25304a;--text:#e8edf6;--muted:#8a96ad;--accent:#1fd1a3;--accent-2:#2f8cff;--red:#ff5d6c}
 *{box-sizing:border-box}
@@ -311,12 +358,12 @@ var ADMIN_HTML = String.raw`
         <div class="admin-page-head"><div><h1 id="dash-h">Dashboard</h1>
         <p class="muted admin-sub">Members, licences and expiry at a glance.</p></div>
         <button type="button" class="btn btn-primary" data-admin-goto="add">＋ Add member</button></div>
-        <p class="admin-status-line" role="status"><span class="dot dot-amber" id="dash-dot"></span><span data-storage-note>Checking backend…</span></p>
+        <p class="admin-status-line" role="status"><span class="dot dot-amber" id="dash-dot"></span><span data-storage-note>Loading members from Supabase…</span></p>
         <div class="admin-stats">
-          <div class="admin-stat"><span>Total members</span><b id="stat-total">0</b></div>
-          <div class="admin-stat"><span>Active</span><b class="stat-green" id="stat-active">0</b></div>
-          <div class="admin-stat"><span>Expiring in 7 days</span><b class="stat-amber" id="stat-expiring">0</b></div>
-          <div class="admin-stat"><span>Expired</span><b class="stat-red" id="stat-expired">0</b></div>
+          <div class="admin-stat"><span>Total members</span><b id="stat-total">—</b></div>
+          <div class="admin-stat"><span>Active</span><b class="stat-green" id="stat-active">—</b></div>
+          <div class="admin-stat"><span>Expiring in 7 days</span><b class="stat-amber" id="stat-expiring">—</b></div>
+          <div class="admin-stat"><span>Expired</span><b class="stat-red" id="stat-expired">—</b></div>
         </div>
         <section class="panel admin-panel" aria-labelledby="recent-h">
           <div class="admin-panel-head"><h2 id="recent-h">Recent members</h2>
@@ -352,7 +399,7 @@ var ADMIN_HTML = String.raw`
                 <svg class="dd-chev" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="dd-menu" role="listbox" aria-labelledby="plan-label" hidden></div>
-              <input type="hidden" name="plan" value="three">
+              <input type="hidden" name="plan" value="monthly">
             </div>
           </div>
           <div class="dd-field">
@@ -373,7 +420,7 @@ var ADMIN_HTML = String.raw`
           </div>
           </div>
           <label id="custom-devices-wrap" hidden>Custom device count (any number, 1–100) <input name="customDevices" type="number" min="1" max="100" step="1" inputmode="numeric" placeholder="e.g. 7"></label>
-          <label>Expiry date (auto from plan — change only if needed) <input name="expiry" type="date"></label>
+          <label>Expiry date, day/month/year (auto from plan — change only if needed) <input name="expiry" type="date" lang="en-GB"></label>
           <div class="btn-row"><button class="btn btn-primary admin-generate" type="submit">Generate account + licence key</button></div>
           <p class="muted small" id="add-status" role="status" aria-live="polite"></p>
         </form>
@@ -516,8 +563,8 @@ var ADMIN_HTML = String.raw`
       </div>
       <label id="edit-custom-wrap" hidden>Custom device count (any number, 1–100) <input name="customDevices" type="number" min="1" max="100" step="1" inputmode="numeric" placeholder="e.g. 7"></label>
       <div class="admin-two">
-        <label>Start date <input name="start" type="date"></label>
-        <label>Expiry date <input name="expiry" type="date"></label>
+        <label>Start date (day/month/year) <input name="start" type="date" lang="en-GB"></label>
+        <label>Expiry date (day/month/year) <input name="expiry" type="date" lang="en-GB"></label>
       </div>
       <label class="check"><input name="recalc" type="checkbox" checked> Recalculate expiry from start date + plan duration when plan changes</label>
       <div class="toggle-field">
@@ -706,13 +753,14 @@ function savePricing() {
 }
 /* ---------- Supabase backend sync (via owner portal API) ---------- */
 var backendOn = false;
+var backendLoading = true; /* Fix12: no wrong 0 before Supabase answers */
 var usersCache = null;
 function portalApi(action, payload) {
   var body = { action: action };
   Object.keys(payload || {}).forEach(function (k) { body[k] = payload[k]; });
   return fetch(window.location.pathname, {
     method: "POST", credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Alpha-Admin": "1" },
     body: JSON.stringify(body)
   }).then(function (r) {
     return r.json().catch(function () { return {}; }).then(function (data) {
@@ -722,15 +770,16 @@ function portalApi(action, payload) {
   });
 }
 function storageNote() {
+  if (backendLoading) return "Loading members from Supabase\u2026";
   return backendOn ? "Supabase connected" :
-    "Local fallback — this browser only";
+    "Local fallback — this session only, not saved in browser";
 }
 function refreshStorageLabels() {
   document.querySelectorAll("[data-storage-note]").forEach(function (el) {
     el.textContent = storageNote();
   });
   var pill = $("backend-pill");
-  if (pill) pill.textContent = backendOn ? "Supabase connected" : "Local fallback";
+  if (pill) pill.textContent = backendLoading ? "Loading\u2026" : (backendOn ? "Supabase connected" : "Local fallback");
   ["backend-dot", "dash-dot"].forEach(function (id) {
     var dot = $(id);
     if (dot) dot.className = "dot" + (backendOn ? " on" : " dot-amber");
@@ -746,6 +795,7 @@ function mapServerMember(m) {
 }
 function syncFromBackend() {
   return portalApi("data").then(function (data) {
+    backendLoading = false;
     backendOn = true;
     usersCache = (data.members || []).map(mapServerMember);
     if (data.pricing && Array.isArray(data.pricing.plans)) {
@@ -754,13 +804,15 @@ function syncFromBackend() {
       renderPricingEditor();
       rebuildPlanDropdowns();
     }
-    try { localStorage.setItem(USERS_KEY, JSON.stringify(usersCache)); } catch (e) {}
+    try { localStorage.removeItem(USERS_KEY); } catch (e) {} /* Fix15: members never stored in browser */
     refreshStorageLabels();
     renderUsers();
     preview();
   }).catch(function () {
+    backendLoading = false;
     backendOn = false;
     refreshStorageLabels();
+    renderUsers();
   });
 }
 function fmtPKR(n) { return Number(n || 0).toLocaleString("en-US"); }
@@ -982,14 +1034,15 @@ function readDevices(hiddenVal, customVal) {
 
 /* ---------- Members ---------- */
 function loadUsers() {
-  if (usersCache) return usersCache;
-  try { var u = JSON.parse(localStorage.getItem(USERS_KEY) || "[]"); usersCache = Array.isArray(u) ? u : []; }
-  catch (e) { usersCache = []; }
+  /* Fix15: member data lives in Supabase + memory only, never
+     localStorage. Old stored copies are deleted on load. */
+  try { localStorage.removeItem(USERS_KEY); } catch (e) {}
+  if (!usersCache) usersCache = [];
   return usersCache;
 }
 function saveUsers(users) {
   usersCache = users;
-  try { localStorage.setItem(USERS_KEY, JSON.stringify(users)); return true; } catch (e) { return false; }
+  return true;
 }
 function randBytes(n) {
   var bytes = new Uint8Array(n);
@@ -1030,7 +1083,7 @@ function parseIso(iso) {
 function fmtDate(iso) {
   var d = parseIso(iso);
   if (!d) return iso ? String(iso) : "—";
-  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  var months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; return d.getDate() + " " + months[d.getMonth()] + " " + d.getFullYear();
 }
 function memberStatus(u) {
   if (u.statusOverride === "paused") return { key: "paused", label: "Deactivated", cls: "pill-red" };
@@ -1171,19 +1224,24 @@ function renderUsers() {
     else if (k === "expired") stats.expired++;
   });
   if ($("stat-total")) {
-    $("stat-total").textContent = stats.total;
-    $("stat-active").textContent = stats.active;
-    $("stat-expiring").textContent = stats.expiring;
-    $("stat-expired").textContent = stats.expired;
+    var dash = backendLoading ? "\u2014" : null;
+    $("stat-total").textContent = dash || stats.total;
+    $("stat-active").textContent = dash || stats.active;
+    $("stat-expiring").textContent = dash || stats.expiring;
+    $("stat-expired").textContent = dash || stats.expired;
   }
   var dash = $("dash-members");
-  if (dash) {
+  if (dash && backendLoading) {
+    dash.innerHTML = "<div class='admin-empty muted'>Loading members\u2026</div>";
+  } else if (dash) {
     dash.innerHTML = membersTable(users, users.slice(0, 5).map(function (_, i) { return i; }),
       "No members yet. Use Add Member to create the first account.");
     bindMemberActions(dash);
   }
   var box = $("user-list");
-  if (box) {
+  if (box && backendLoading) {
+    box.innerHTML = "<div class='admin-empty muted'>Loading members\u2026</div>";
+  } else if (box) {
     var q = ($("member-search") && $("member-search").value || "").trim().toLowerCase();
     var indexes = users.map(function (_, i) { return i; }).filter(function (i) {
       if (!q) return true;
@@ -1211,10 +1269,14 @@ function planOptions() {
 function autoExpiry() {
   if (userForm) userForm.expiry.value = isoDate(addMonths(new Date(), planById(userForm.plan.value).months));
 }
+function defaultPlanId() {
+  var m = pricing.plans.filter(function (p) { return p.id === "monthly" || p.months === 1; })[0];
+  return m ? m.id : pricing.plans[0].id;
+}
 function rebuildPlanDropdowns() {
-  if (planDd) planDd.setOptions(planOptions(), userForm.plan.value || "three");
+  if (planDd) planDd.setOptions(planOptions(), userForm.plan.value || defaultPlanId());
   var editForm = $("edit-form");
-  if (editPlanDd && editForm) editPlanDd.setOptions(planOptions(), editForm.plan.value || "three");
+  if (editPlanDd && editForm) editPlanDd.setOptions(planOptions(), editForm.plan.value || defaultPlanId());
   autoExpiry();
 }
 if (userForm) {
@@ -1345,7 +1407,7 @@ function openEdit(index) {
   if (editForm.memberWhatsapp) editForm.memberWhatsapp.value = u.whatsapp ? fmtWhatsApp(u.whatsapp) : "";
   var planId = u.planId;
   if (!planId) {
-    planId = "three";
+    planId = defaultPlanId();
     pricing.plans.forEach(function (p) { if (planLabel(p) === u.plan) planId = p.id; });
   }
   editPlanDd.setOptions(planOptions(), planId);
@@ -1364,13 +1426,42 @@ function openEdit(index) {
   $("edit-copy-wrap").hidden = true;
   $("edit-modal").hidden = false;
   document.body.classList.add("admin-modal-open");
-  editForm.username.focus();
+  openModalFocus("edit-modal", editForm.username);
 }
 function closeEdit() {
   $("edit-modal").hidden = true;
   document.body.classList.remove("admin-modal-open");
   editIndex = -1;
+  closeModalFocus();
 }
+
+/* Modal focus: remember opener, trap Tab inside, return focus on close. */
+var modalOpener = null;
+function modalFocusables(modal) {
+  return Array.from(modal.querySelectorAll("button,input,select,textarea,a[href],[tabindex]")).filter(function (el) {
+    return !el.disabled && el.offsetParent !== null && el.getAttribute("tabindex") !== "-1";
+  });
+}
+function openModalFocus(id, firstEl) {
+  modalOpener = document.activeElement;
+  if (firstEl) firstEl.focus();
+}
+function closeModalFocus() {
+  if (modalOpener && document.contains(modalOpener)) modalOpener.focus();
+  modalOpener = null;
+}
+document.addEventListener("keydown", function (ev) {
+  if (ev.key !== "Tab") return;
+  var modal = !$("delete-modal").hidden ? $("delete-modal") : (!$("edit-modal").hidden ? $("edit-modal") : null);
+  if (!modal) return;
+  var items = modalFocusables(modal);
+  if (!items.length) return;
+  var first = items[0], last = items[items.length - 1];
+  if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+  else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+  else if (!modal.contains(document.activeElement)) { ev.preventDefault(); first.focus(); }
+});
+
 document.querySelectorAll("[data-edit-close]").forEach(function (el) {
   el.addEventListener("click", closeEdit);
 });
@@ -1441,12 +1532,13 @@ function openDelete(index) {
     fmtDate(u.expiry) + ")? This removes the member.";
   $("delete-modal").hidden = false;
   document.body.classList.add("admin-modal-open");
-  $("delete-confirm").focus();
+  openModalFocus("delete-modal", $("delete-confirm"));
 }
 function closeDelete() {
   $("delete-modal").hidden = true;
   document.body.classList.remove("admin-modal-open");
   deleteIndex = -1;
+  closeModalFocus();
 }
 document.querySelectorAll("[data-delete-close]").forEach(function (el) {
   el.addEventListener("click", closeDelete);
@@ -1574,8 +1666,11 @@ module.exports = async function handler(req, res) {
   }
   if (req.method !== "POST") return send(res, 405, loginPage("Method not allowed."));
   var body = await readBody(req);
+  if (body.action === "__too_big") return sendJson(res, 413, { ok: false, error: "Request too large." });
+  if (!csrfOk(req, body)) return sendJson(res, 403, { ok: false, error: "Request blocked." });
   if (body.action && body.action !== "logout" && body.action !== "login") {
     if (!authed) return sendJson(res, 401, { ok: false, error: "Sign in first." });
+    if (!dataRateOk(clientIp(req))) return sendJson(res, 429, { ok: false, error: "Too many requests. Wait a minute." });
     return handleDataAction(req, res, body);
   }
   if (body.action === "logout") {

@@ -94,23 +94,27 @@ Guide. It is not claimed to be the reference site's secret formula.
   Binance coins do not exist on defensible evidence; see halal research.
 - Binance public API only, no API key (a key does not speed the public
   feed, and a secret in a website would be stolen): one cached
-  `/api/bootstrap` request (Vercel CDN, 25s + stale-while-revalidate)
-  returns all tickers, heatmap RSI for all coins, and candles for deep-scan coins (top 180 by volume + all halal); then Binance SPOT
-  public WebSockets (no key; futures/private streams are not used):
-  connection 1 = `!miniTicker@arr` + 15m/1h klines (565 streams),
-  connection 2 = 30m/4h klines + `aggTrade` real last-trade prices
-  (846 streams) — each under Binance's 1024-stream limit, client
+  `/api/bootstrap` request (Vercel CDN, 15s + short stale window,
+  ETag/304) returns all tickers, heatmap RSI for all coins, and candles for deep-scan coins (top 180 by volume + all halal).
+  The big payload refetches only every 30 minutes while streams are
+  healthy (5 minutes if streams die, never in a hidden tab); then
+  one Binance SPOT public WebSocket (no key; futures/private
+  streams are not used): `!miniTicker@arr` + 15m klines for deep
+  coins. 30m/1h/4h candles are aggregated exactly from 15m
+  (same OHLCV), aggTrade duplicate price stream removed, client
   sends queued at most 5/second, 1d price-patched every tick.
+  Data use cut from about 500MB/hour to under about 90MB/hour.
   Endpoint failover `stream.binance.com:9443` -> `:443` ->
   `data-stream.binance.vision` (same public data when the first is
   geo-blocked, HTTP 451), working endpoint remembered per session,
   exponential backoff with jitter, proactive reconnect at 23.5h
   (Binance kills connections at 24h), stale watchdog, and instant
-  resume when the tab/network returns. aggTrade moves forming
-  candles sub-second between the ~1s miniTicker pushes (bursts
-  coalesced per coin); the open coin also streams `depth20@100ms`
-  for a small bid/ask/spread readout. The status pill is honest:
-  Live tick / Live 1s / Backup / Reconnecting. The coin chart (1M/15M/30M/1H/4H/1D) is visibly
+  resume when the tab/network returns. The open coin also streams
+  `depth20@100ms` for a small bid/ask/spread readout. The status
+  pill is honest: Live 1s only when fresh, otherwise Backup or
+  Delayed with the real data age. Bell list is ranked best first
+  (confirmed, checklist, method, volume, RSI, recency); the popup
+  still shows the latest signal. The coin chart (1M/15M/30M/1H/4H/1D) is visibly
   live: the open coin subscribes to its selected-timeframe kline stream
   (1M fetched on demand, not in the bootstrap payload) and every tick
   redraws the forming candle, last-price line and header price.
@@ -121,8 +125,7 @@ Guide. It is not claimed to be the reference site's secret formula.
   returns to the live edge. No API key is needed for history.
 - Scanner re-checks affected coins within about 75ms of a stream update,
   on the live forming candle, with a 5-second safety recheck. Cached
-  bootstrap data never overwrites a live forming candle, and a fresher
-  aggTrade price wins over the ~1s miniTicker price. No millisecond
+  bootstrap data never overwrites a live forming candle. No millisecond
   guarantee is claimed: the earliest possible signal is the first
   trade/tick that completes the checklist, then about 75ms to recheck.
   Backup sources: REST mirrors data-api.binance.vision ->

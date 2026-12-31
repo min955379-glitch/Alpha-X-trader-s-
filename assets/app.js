@@ -345,8 +345,8 @@ var state = {
   fallback: (CFG.binance && CFG.binance.apiBaseFallback) || "https://api.binance.com",
   universe: new Set(), tickers: new Map(), candles: new Map(),
   results: {}, signals: [], seenConfirmed: new Set(), stageSince: new Map(),
-  lastCheck: 0, lastData: 0, wsOn: false, booted: false, initialScanDone: false,
-  heatZone: "all", heatScope: "all", scanScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage",
+  lastCheck: 0, lastData: 0, bootstrapTs: 0, lastBootstrapFetch: 0, bootstrapEtag: "", wsOn: false, booted: false, initialScanDone: false,
+  heatZone: "all", heatScope: "all", scanScope: "all", coinScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage", methodLimit: 30,
   alertsOn: false, popupsOn: true, moreBannerShown: false, moreBannerDone: false, moreBannerUntil: Date.now() + 45000, moreQueued: 0, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false,
   chartStreams: [], chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
   book: { sym: "", bid: 0, ask: 0, ts: 0 }, aggAt: new Map(), aggSeq: new Map(), lastAgg: 0,
@@ -438,13 +438,12 @@ var ws = null, ws2 = null;
    (vision serves the same public data when stream.binance.com is
    geo-blocked with HTTP 451). The working endpoint is remembered for
    the session, so failover is invisible to the user.
-   TWO connections, each under Binance's 1024-stream limit (deep scan
-   is ~282 coins): main = !miniTicker@arr + 15m/1h klines (565) plus
-   the open coin's chart/depth streams; second = 30m/4h klines +
-   aggTrade (846). aggTrade (real last-trade price, sub-second) was
-   chosen over the all-symbol book ticker (all-symbol book flood, bid/ask not trade
-   price) and fits the second connection, so no third socket is
-   needed. 1d is price-patched by miniTicker/aggTrade every tick.
+   ONE connection (data fix 31 Dec 2026): !miniTicker@arr (all coins,
+   ~1s) + 15m klines for deep coins (~282) plus the open coin's
+   chart/depth streams. 30m/1h/4h forming candles are aggregated
+   exactly from the 15m candles (same OHLCV math), and aggTrade was
+   dropped: it duplicated the ~1s miniTicker/kline price at
+   ~65MB/hour. 1d is price-patched by miniTicker every tick.
    Client sends are queued at most 5/second per connection (Binance
    limit). A connection is valid max 24h, so each is proactively
    reconnected at 23.5h. Symbols are lowercase. Combined-stream
@@ -482,10 +481,11 @@ function aggStreams() {
 function makeWsConn(name, path, staleMs) {
   return { name: name, path: path, staleMs: staleMs, sock: null, on: false, retry: 0,
     timer: null, proTimer: null, openedAt: 0, lastMsg: 0, everOpened: false,
-    intentional: false, endpointIdx: 0, sendQ: [], sendTimer: null, lastSendAt: 0 };
+    intentional: false, endpointIdx: 0, sendQ: [], sendTimer: null, lastSendAt: 0,
+    quickCloses: 0, staleCount: 0, rotateNext: false };
 }
-var wsMain = makeWsConn("main", "/stream?streams=!miniTicker@arr", 15000);
-var wsCandles = makeWsConn("candles", "/ws", 30000);
+var wsMain = makeWsConn("main", "/stream?streams=!miniTicker@arr", 12000);
+var wsCandles = makeWsConn("candles", "/ws", 20000); /* legacy handle, no longer connected */
 /* Binance allows max 5 incoming messages/second per connection:
    queue every client send (SUBSCRIBE chunks included) at 210ms. */
 function wsSend(conn, obj, priority) {
@@ -513,19 +513,26 @@ function subscribeAll(conn, streams, idBase) {
   }
 }
 function syncWsState() {
-  state.wsOn = wsMain.on; state.ws2On = wsCandles.on;
-  if (wsMain.lastMsg) state.lastWs = wsMain.lastMsg;
-  if (wsCandles.lastMsg) state.lastWs2 = wsCandles.lastMsg;
+  state.wsOn = wsMain.on; state.ws2On = wsMain.on;
+  if (wsMain.lastMsg) { state.lastWs = wsMain.lastMsg; state.lastWs2 = wsMain.lastMsg; }
 }
 function scheduleConn(conn) {
   if (conn.timer) return;
   conn.retry = Math.min(conn.retry + 1, 6);
   conn.timer = setTimeout(function () { conn.timer = null; connectConn(conn); }, wsBackoffMs(conn.retry));
 }
-function proactiveReconnect(conn) {
+function proactiveReconnect(conn, rotate) {
   if (!conn.sock) return;
   conn.intentional = true;
+  if (rotate) conn.rotateNext = true;
   try { conn.sock.close(); } catch (e) {}
+}
+function rotateWsEndpoint(conn) {
+  if (conn.endpointIdx === wsEndpointIdx) {
+    wsEndpointIdx = (wsEndpointIdx + 1) % WS_ENDPOINTS.length;
+    rememberWsEndpoint();
+  }
+  conn.quickCloses = 0; conn.staleCount = 0; conn.retry = 0;
 }
 function connectConn(conn) {
   if (conn.sock && (conn.sock.readyState === 0 || conn.sock.readyState === 1)) return;
@@ -543,14 +550,12 @@ function connectConn(conn) {
     if (conn.proTimer) clearTimeout(conn.proTimer);
     conn.proTimer = setTimeout(function () { proactiveReconnect(conn); }, WS_PROACTIVE_MS);
     if (conn === wsMain) {
-      subscribeAll(conn, klineStreams(["15m", "1h"]), 0);
+      subscribeAll(conn, klineStreams(["15m"]), 0);
       state.chartStreams = []; syncChartStream();
-    } else {
-      subscribeAll(conn, klineStreams(["30m", "4h"]).concat(aggStreams()), 100);
     }
     pumpWsSend(conn);
   };
-  sock.onmessage = function (ev) { conn.lastMsg = Date.now(); syncWsState(); handleWsMessage(ev); };
+  sock.onmessage = function (ev) { conn.lastMsg = Date.now(); conn.staleCount = 0; syncWsState(); handleWsMessage(ev); };
   sock.onclose = function () {
     var wasOpen = conn.everOpened, intentional = conn.intentional;
     conn.on = false; conn.sock = null;
@@ -558,26 +563,29 @@ function connectConn(conn) {
     if (conn === wsMain) ws = null; else ws2 = null;
     syncWsState(); paintLive();
     if (intentional) {
-      /* proactive 24h / watchdog / resume reconnect: come back fast,
-         staggered so both connections never drop together */
-      conn.timer = setTimeout(function () { conn.timer = null; connectConn(conn); }, conn === wsMain ? 300 : 900);
+      if (conn.rotateNext) { conn.rotateNext = false; rotateWsEndpoint(conn); }
+      conn.timer = setTimeout(function () { conn.timer = null; connectConn(conn); }, 300);
     } else {
-      if (!wasOpen && conn.endpointIdx === wsEndpointIdx) {
-        /* handshake failed (e.g. HTTP 451 geo-block): next endpoint */
-        wsEndpointIdx = (wsEndpointIdx + 1) % WS_ENDPOINTS.length;
-        rememberWsEndpoint();
-      }
+      /* Fix11: opens-then-closes quickly = bad endpoint too.
+         Rotate after 2 quick closes so Backup returns to main live
+         instead of retrying the same dead endpoint forever. */
+      var livedMs = wasOpen && conn.openedAt ? Date.now() - conn.openedAt : 0;
+      if (!wasOpen) rotateWsEndpoint(conn);
+      else if (livedMs < 10000) {
+        conn.quickCloses = (conn.quickCloses || 0) + 1;
+        if (conn.quickCloses >= 2) rotateWsEndpoint(conn);
+      } else conn.quickCloses = 0;
       scheduleConn(conn);
     }
   };
   sock.onerror = function () { try { sock.close(); } catch (e) {} };
 }
 function connectWs() { connectConn(wsMain); }
-function connectWs2() { connectConn(wsCandles); }
+function connectWs2() { /* one connection only now; 30m/1h/4h aggregated from 15m */ }
 /* Tab visible again / network back: revive dead or stale connections
    immediately instead of waiting out the backoff. */
 function resumeWs() {
-  [wsMain, wsCandles].forEach(function (conn) {
+  [wsMain].forEach(function (conn) {
     if (conn.on && Date.now() - conn.lastMsg > conn.staleMs) proactiveReconnect(conn);
     else if (!conn.on && !conn.sock) {
       if (conn.timer) { clearTimeout(conn.timer); conn.timer = null; }
@@ -614,20 +622,26 @@ function handleWsMessage(ev) {
   if (openSym) liveChartTick(openSym);
   state.lastData = now; state.lastTicker = now;
 }
+function dataAgeMs() {
+  var freshest = Math.max(state.lastWs || 0, state.lastRestTicker || 0, state.bootstrapTs || 0);
+  return freshest ? Date.now() - freshest : Infinity;
+}
+function ageText(ms) {
+  var s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return s + "s old";
+  var m = Math.floor(s / 60);
+  return m + "m " + (s % 60) + "s old";
+}
 function liveState() {
   var now = Date.now();
   if (!state.booted) return { key: "connecting", text: "Connecting", cls: "" };
   var mainFresh = state.wsOn && now - (state.lastWs || 0) < 15000;
-  var candlesFresh = state.ws2On && now - (state.lastWs2 || 0) < 30000;
-  if (mainFresh && candlesFresh) {
-    if (now - (state.lastAgg || 0) < 5000) return { key: "live", text: "Live tick", cls: "on" };
-    return { key: "live", text: "Live \u00b7 1s", cls: "on" };
-  }
-  if (mainFresh) return { key: "partial", text: "Live \u00b7 1s \u00b7 candles reconnecting", cls: "dot-amber" };
-  if (candlesFresh) return { key: "partial", text: "Live candles \u00b7 price feed reconnecting", cls: "dot-amber" };
-  if (now - (state.lastRestTicker || 0) < 25000) return { key: "backup", text: "Backup live \u00b7 10s", cls: "dot-amber" };
-  if (now - (state.lastTicker || state.lastData || 0) > 30000) return { key: "stale", text: "Data stale", cls: "" };
-  return { key: "reconnecting", text: "Reconnecting", cls: "" };
+  if (mainFresh) return { key: "live", text: "Live \u00b7 1s", cls: "on" };
+  var age = dataAgeMs();
+  if (now - (state.lastRestTicker || 0) < 45000 && age < 45000)
+    return { key: "backup", text: "Backup \u00b7 " + ageText(age), cls: "dot-amber" };
+  if (age > 30000) return { key: "stale", text: "Delayed \u00b7 " + ageText(age), cls: "dot-amber" };
+  return { key: "reconnecting", text: "Reconnecting \u00b7 " + ageText(age), cls: "dot-amber" };
 }
 function patchLiveCandle(sym, price) {
   var now = Date.now();
@@ -812,7 +826,7 @@ function paintChartHistory(sym, tf) {
   var key = sym + "|" + tf;
   var n = (state.candles.get(key) || []).length;
   var txt = state.chartHistLoading.has(key) ? "Loading history\u2026"
-    : n ? n.toLocaleString() + " candles" + (state.chartHistDone.has(key) ? " \u00b7 oldest reached" : " \u00b7 drag left for older")
+    : n ? n.toLocaleString() + " candles" + (state.chartHistDone.has(key) ? " \u00b7 oldest reached" : " \u00b7 drag right for older")
     : "";
   if (el.textContent !== txt) el.textContent = txt;
 }
@@ -821,8 +835,8 @@ function loadChartHistory(sym, tf, older) {
   if (state.chartHistLoading.has(key)) return Promise.resolve(false);
   if (Date.now() - (state.chartHistFailAt.get(key) || 0) < 10000) return Promise.resolve(false);
   if (older && state.chartHistDone.has(key)) return Promise.resolve(false);
-  if (!older && state.chartHistLoaded.has(key)) return Promise.resolve(false);
   var arr = state.candles.get(key) || [];
+  if (!older && state.chartHistLoaded.has(key) && arr.length >= 1000) return Promise.resolve(false);
   var path = "/api/v3/klines?symbol=" + sym + "&interval=" + tf + "&limit=1000";
   if (older) {
     if (!arr.length) return Promise.resolve(false);
@@ -856,6 +870,39 @@ function maybeLoadOlder(sym, tf) {
   /* near the oldest loaded candle: fetch the next older page */
   if (chartView.offset + chartView.count >= arr.length - 20) loadChartHistory(sym, tf, true);
 }
+/* Exact aggregation: 30m/1h/4h bucket OHLCV built from its 15m
+   candles (open=first, high=max, low=min, close=last, vol=sum).
+   Same values Binance would push for those timeframes, without
+   streaming them. Incomplete bucket (history edge): price-patch
+   only, never overwrite fuller bootstrap history. */
+function aggregateFrom15(sym, tf, bucket) {
+  var step = TF_MS[tf];
+  var src = state.candles.get(sym + "|15m");
+  if (!src || !src.length) return;
+  var parts = src.filter(function (c) { return c.t >= bucket && c.t < bucket + step; });
+  if (!parts.length) return;
+  var key = sym + "|" + tf;
+  var arr = state.candles.get(key);
+  if (!arr) { arr = []; state.candles.set(key, arr); }
+  var last = arr[arr.length - 1];
+  if (parts[0].t > bucket) {
+    if (last && last.t === bucket) {
+      last.c = parts[parts.length - 1].c;
+      if (last.c > last.h) last.h = last.c;
+      if (last.c < last.l) last.l = last.c;
+    }
+    return;
+  }
+  var agg = { t: bucket, o: parts[0].o, h: parts[0].h, l: parts[0].l,
+    c: parts[parts.length - 1].c, v: 0 };
+  parts.forEach(function (c) {
+    if (c.h > agg.h) agg.h = c.h;
+    if (c.l < agg.l) agg.l = c.l;
+    agg.v += c.v || 0;
+  });
+  if (last && last.t === bucket) arr[arr.length - 1] = agg;
+  else if (!last || bucket > last.t) { arr.push(agg); if (arr.length > 5000) arr.shift(); anchorChartOffset(sym, tf); }
+}
 function onKlineEvent(msg) {
   var sym = msg.s, k = msg.k; if (!sym || !k || !state.universe.has(sym)) return;
   var key = sym + "|" + k.i;
@@ -864,6 +911,13 @@ function onKlineEvent(msg) {
   if (!arr) { state.candles.set(key, [candle]); }
   else if (arr.length && arr[arr.length - 1].t === k.t) arr[arr.length - 1] = candle;
   else if (!arr.length || k.t > arr[arr.length - 1].t) { arr.push(candle); if (arr.length > 5000) arr.shift(); anchorChartOffset(sym, k.i); }
+  if (k.i === "15m") {
+    ["30m", "1h", "4h"].forEach(function (tf) {
+      var bucket = Math.floor(k.t / TF_MS[tf]) * TF_MS[tf];
+      aggregateFrom15(sym, tf, bucket - TF_MS[tf]); /* finalise previous */
+      aggregateFrom15(sym, tf, bucket);
+    });
+  }
   var cur = state.tickers.get(sym) || {};
   cur.price = candle.c; state.tickers.set(sym, cur);
   patchLiveCandle(sym, candle.c);
@@ -932,9 +986,9 @@ function pumpCandles() {
     state.candleBusy++;
     fetchJson("/api/v3/klines?symbol=" + job.sym + "&interval=" + job.tf + "&limit=" + job.limit)
       .then(function (rows) {
-        state.candles.set(job.key, rows.map(function (k) {
-          return { t: k[0], o: parseFloat(k[1]), h: parseFloat(k[2]), l: parseFloat(k[3]), c: parseFloat(k[4]), v: parseFloat(k[5]) };
-        }));
+        /* merge, never overwrite: chart history (1000) must survive
+           a 220-candle scan refresh (Fix9) */
+        mergeCandles(job.sym, job.tf, rows);
       })
       .catch(function () {
         if (!job.retried) { job.retried = true; setTimeout(function () { state.candleQueue.unshift(job); pumpCandles(); }, 4000); }
@@ -1071,8 +1125,13 @@ function applyBootstrap(p, fromSnapshot) {
   });
   state.heatRsi.clear();
   if (Array.isArray(p.heat)) p.heat.forEach(function (h) { if (state.universe.has(h[0])) state.heatRsi.set(h[0], { rsi: h[1], prev: h[2] }); });
-  state.lastData = Date.now(); state.lastRestTicker = fromSnapshot ? (p.ts || 0) : Date.now();
-  state.lastTicker = fromSnapshot ? (p.ts || 0) : Date.now();
+  state.bootstrapTs = p.ts || Date.now();
+  if (!wsFresh) {
+    /* honest age: stale bootstrap must not pretend to be fresh */
+    state.lastData = state.bootstrapTs;
+    state.lastRestTicker = state.bootstrapTs;
+    state.lastTicker = state.bootstrapTs;
+  }
   rankCache.at = 0;
   state.deepCount = deepSymbols().filter(function (s2) { return state.candles.has(s2 + "|1h"); }).length;
   return state.universe.size > 0;
@@ -1099,10 +1158,32 @@ function loadSnapshot() {
 function fetchBootstrap() {
   var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
   var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 30000) : null;
-  return fetch("/api/bootstrap", ctrl ? { signal: ctrl.signal } : {}).then(function (r) {
+  var opts = { headers: {} };
+  if (ctrl) opts.signal = ctrl.signal;
+  if (state.bootstrapEtag) opts.headers["If-None-Match"] = state.bootstrapEtag;
+  state.lastBootstrapFetch = Date.now();
+  return fetch("/api/bootstrap", opts).then(function (r) {
+    if (timer) clearTimeout(timer);
+    if (r.status === 304) return null; /* unchanged: tiny response */
     if (!r.ok) throw new Error("http " + r.status);
+    var et = r.headers && r.headers.get ? r.headers.get("ETag") : null;
+    if (et) state.bootstrapEtag = et;
     return r.json();
-  }).then(function (p) { if (timer) clearTimeout(timer); return p; });
+  });
+}
+/* Smart bootstrap refresh (data fix): live streams carry signals,
+   so the big payload is refetched only every 30 min while streams
+   are healthy (new listings), every 5 min while streams are dead,
+   and never while the tab is hidden. */
+function maybeRefreshBootstrap(force) {
+  if (!state.apiMode || document.hidden) return;
+  var now = Date.now();
+  var wsFresh = state.wsOn && now - (state.lastWs || 0) < 20000;
+  var due = force ? 60000 : (wsFresh ? 1800000 : 300000);
+  if (now - (state.lastBootstrapFetch || 0) < due) return;
+  fetchBootstrap().then(function (p) {
+    if (p && applyBootstrap(p)) { saveSnapshot(p); runScan(); }
+  }).catch(function () {});
 }
 /* ---------- bell notification centre + compact toasts ----------
    Ibrahim: popups ON by default; toggle inside bell. Mobile is fine
@@ -1181,7 +1262,7 @@ function renderToastStack() {
     html += "<button type='button' class='signal-more' data-open-notifications>+" + queued +
       " more in notifications \u2014 tap bell</button>";
   }
-  stack.innerHTML = html;
+  stack.innerHTML = html + (state.signalToasts.length ? "<div class='notif-scope-label toast-scope'>" + notifScopeLabel() + "</div>" : "");
   /* Desktop slide-replace: previous card fades out slowly under the
      new one sliding in over it. Mobile render is untouched. */
   var nextToast = stack.querySelector(".signal-toast");
@@ -1227,6 +1308,34 @@ function clearToasts() {
   finishMoreBanner();
   renderToastStack();
 }
+
+/* Notification filter follows the coin toggle (Ibrahim): All coins
+   -> all notifications; All halal coins -> halal only (toast, bell
+   new + bell view). Toggle choice persists. */
+var COIN_SCOPE_KEY = "alphaCoinScopeV1";
+function notifScopeLabel() {
+  return state.coinScope === "halal" ? "Showing halal coin notifications" : "Showing all coin notifications";
+}
+function notifAllowed(sym) {
+  return state.coinScope !== "halal" || !!HALAL_SET[base(sym)];
+}
+function setCoinScope(scope) {
+  state.coinScope = scope === "halal" ? "halal" : "all";
+  state.heatScope = state.coinScope;
+  state.scanScope = state.coinScope;
+  try { localStorage.setItem(COIN_SCOPE_KEY, state.coinScope); } catch (e) {}
+  if (state.coinScope === "halal") {
+    state.signalToasts = state.signalToasts.filter(function (t) { return notifAllowed(t.sym); });
+  }
+  renderToastStack(); renderBell(); renderNotifPanel();
+}
+function loadCoinScope() {
+  var saved = "all";
+  try { saved = localStorage.getItem(COIN_SCOPE_KEY) || "all"; } catch (e) {}
+  state.coinScope = saved === "halal" ? "halal" : "all";
+  state.heatScope = state.coinScope;
+  state.scanScope = state.coinScope;
+}
 /* ---- bell history: newest on top, kept in localStorage ---- */
 function saveNotifications() {
   try { localStorage.setItem(NOTIF_KEY, JSON.stringify(state.notifications.slice(0, 100))); } catch (e) {}
@@ -1245,7 +1354,7 @@ function loadNotifications() {
   renderNotifPanel();
 }
 function unreadCount() {
-  return state.notifications.filter(function (n) { return !n.read; }).length;
+  return state.notifications.filter(function (n) { return !n.read && notifAllowed(n.sym); }).length;
 }
 function renderBell() {
   var bell = document.getElementById("bell-btn");
@@ -1258,11 +1367,47 @@ function renderBell() {
   bell.setAttribute("title", n ? "Notifications (" + n + " unread)" : "Notifications");
   bell.setAttribute("aria-expanded", state.notifPanelOpen ? "true" : "false");
 }
+/* Bell ranking (Fix3): best/strongest first, weak last. Toast
+   still shows the latest signal; only the bell list is ranked.
+   Score: confirmed >> forming, checklist complete, method
+   strength, volume/liquidity, RSI quality, recency decay. */
+var METHOD_WEIGHT = { "ICT Method": 40, "Order Block": 35, "FVG Strategy": 30,
+  "V1 Scalping": 25, "Price Action": 25, "RSI Recovery": 20,
+  "Hidden Bullish": 20, "Binance Top Gainers": 15 };
+function notifScore(n, now) {
+  now = now || Date.now();
+  var score = n.kind === "early" ? 0 : 1000;
+  var ok = n.ok, total = n.total;
+  if (ok == null || !total) {
+    var m = METHODS.filter(function (x) { return x.name === n.method; })[0];
+    var row = m ? (state.results[m.id] || []).filter(function (r) { return r.sym === n.sym; })[0] : null;
+    if (row) { ok = row.ok; total = row.total; if (n.quoteVol == null) n.quoteVol = row.quoteVol; }
+  }
+  if (total) score += (ok / total) * 300;
+  score += METHOD_WEIGHT[n.method] || 10;
+  var qv = n.quoteVol;
+  if (qv == null) { var t = state.tickers.get(n.sym); qv = t ? t.quoteVol : 0; }
+  if (qv > 0) score += Math.min(180, Math.max(0, (Math.log10(qv) - 5) * 45));
+  var rsi = n.rsi;
+  if (rsi == null) { var h = state.heatRsi.get(n.sym); rsi = h ? h.rsi : null; }
+  if (rsi != null) score += Math.max(0, 60 - Math.abs(rsi - 57) * 2);
+  var ageMin = Math.max(0, (now - n.time) / 60000);
+  score -= Math.min(300, ageMin * 2);
+  return score;
+}
+function rankedNotifications() {
+  var now = Date.now();
+  return state.notifications.filter(function (n) { return notifAllowed(n.sym); }).sort(function (a, b) {
+    return notifScore(b, now) - notifScore(a, now) || b.time - a.time;
+  });
+}
 function renderNotifPanel() {
   var panel = document.getElementById("notif-panel");
   var list = document.getElementById("notif-list");
   if (!panel || !list) return;
   panel.hidden = !state.notifPanelOpen;
+  var scopeLabel = document.getElementById("notif-scope-label");
+  if (scopeLabel) scopeLabel.textContent = notifScopeLabel();
   var pop = panel.querySelector("[data-popups-toggle]");
   if (pop) {
     pop.setAttribute("aria-pressed", state.popupsOn ? "true" : "false");
@@ -1277,14 +1422,15 @@ function renderNotifPanel() {
     sound.setAttribute("aria-pressed", state.alertsOn ? "true" : "false");
     sound.textContent = "Sound & desktop alerts: " + (state.alertsOn ? "On" : "Off");
   }
-  if (!state.notifications.length) {
-    list.innerHTML = "<div class='notif-empty'>No notifications yet.<br>New signals will collect here.</div>";
+  if (!rankedNotifications().length) {
+    list.innerHTML = "<div class='notif-empty'>" + notifScopeLabel() + ".<br>No notifications yet. New signals will collect here.</div>";
     return;
   }
-  list.innerHTML = state.notifications.map(function (n) {
+  list.innerHTML = rankedNotifications().map(function (n, idx) {
     var early = n.kind === "early";
+    var best = idx === 0 && !early ? "<span class='notif-best'>Best</span>" : "";
     return "<div class='notif-item" + (early ? " early" : "") + (n.read ? "" : " unread") +
-      "' data-notif-id='" + n.id + "'><b>" + esc(base(n.sym)) + (early ? " BUY forming \u2014 EARLY (not confirmed)" : " BUY") + "</b>" +
+      "' data-notif-id='" + n.id + "'><b>" + esc(base(n.sym)) + (early ? " BUY forming \u2014 EARLY (not confirmed)" : " BUY") + best + "</b>" +
       "<span class='signal-toast-meta'>" + esc(n.method) + " \u00b7 " + fmtPrice(n.price) +
       " \u00b7 <span data-notif-ago='" + n.id + "'>" + ago(n.time) + "</span></span>" +
       "<div class='notif-item-actions'><a class='btn btn-primary' href='#coin/" + esc(n.sym) +
@@ -1329,6 +1475,7 @@ function clearNotifications() {
 }
 function notifySignal(sym, side, method, price, kind) {
   if (side !== "BUY") return; /* spot only: no short signals, ever */
+  if (!notifAllowed(sym)) return; /* halal toggle: non-halal suppressed */
   kind = kind === "early" ? "early" : "confirmed";
   var key = sym + "|" + method + "|BUY|" + kind;
   var now = Date.now();
@@ -1356,8 +1503,14 @@ function notifySignal(sym, side, method, price, kind) {
     armToast(toast);
     renderToastStack();
     }
+    var _m = METHODS.filter(function (x) { return x.name === method; })[0];
+    var _row = _m ? (state.results[_m.id] || []).filter(function (r) { return r.sym === sym; })[0] : null;
+    var _t = state.tickers.get(sym), _h = state.heatRsi.get(sym);
     state.notifications.unshift({ id: ++state.notifSeq, key: key, sym: sym, side: "BUY", kind: kind,
-      method: method, price: price, time: now, read: state.notifPanelOpen });
+      method: method, price: price, time: now, read: state.notifPanelOpen,
+      ok: _row ? _row.ok : null, total: _row ? _row.total : null,
+      quoteVol: _row ? _row.quoteVol : (_t ? _t.quoteVol : null),
+      rsi: _h ? _h.rsi : null });
     if (state.notifications.length > 100) state.notifications = state.notifications.slice(0, 100);
     saveNotifications();
     renderBell();
@@ -1379,6 +1532,28 @@ function notifySignal(sym, side, method, price, kind) {
 /* ---------- views ---------- */
 function esc(s) { return String(s === null || s === undefined ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
 function base(sym) { return sym.replace(/USDT$/, ""); }
+var COIN_NAMES = {BTC:"Bitcoin",ETH:"Ethereum",BNB:"BNB Chain",SOL:"Solana",XRP:"XRP Ripple",DOGE:"Dogecoin",ADA:"Cardano",TRX:"TRON",LINK:"Chainlink",AVAX:"Avalanche",SUI:"Sui",XLM:"Stellar",SHIB:"Shiba Inu",TON:"Toncoin",HBAR:"Hedera",DOT:"Polkadot",BCH:"Bitcoin Cash",UNI:"Uniswap",LTC:"Litecoin",NEAR:"NEAR Protocol",APT:"Aptos",ICP:"Internet Computer",ETC:"Ethereum Classic",FIL:"Filecoin",ARB:"Arbitrum",OP:"Optimism",ATOM:"Cosmos",INJ:"Injective",IMX:"Immutable",STX:"Stacks",VET:"VeChain",MKR:"Maker",AAVE:"Aave",GRT:"The Graph",ALGO:"Algorand",FTM:"Fantom",SAND:"The Sandbox",MANA:"Decentraland",AXS:"Axie Infinity",THETA:"Theta Network",EOS:"EOS",XTZ:"Tezos",FLOW:"Flow",CHZ:"Chiliz",CRV:"Curve DAO",SNX:"Synthetix",COMP:"Compound",LDO:"Lido DAO",RUNE:"THORChain",KAS:"Kaspa",TAO:"Bittensor",FET:"Artificial Superintelligence Alliance Fetch",RENDER:"Render",RNDR:"Render",WIF:"dogwifhat",PEPE:"Pepe",BONK:"Bonk",FLOKI:"Floki",JUP:"Jupiter",PYTH:"Pyth Network",SEI:"Sei",TIA:"Celestia",ENA:"Ethena",ONDO:"Ondo",PENDLE:"Pendle",STRK:"Starknet",ZK:"ZKsync",POL:"Polygon",MATIC:"Polygon",QNT:"Quant",KAVA:"Kava",MINA:"Mina",CELO:"Celo",ROSE:"Oasis Network",ZIL:"Zilliqa",ONE:"Harmony",IOTA:"IOTA",NEO:"Neo",GALA:"Gala",APE:"ApeCoin",LRC:"Loopring",ENS:"Ethereum Name Service",BAT:"Basic Attention Token",ZRX:"0x","1INCH":"1inch",YFI:"yearn.finance",SUSHI:"SushiSwap",CAKE:"PancakeSwap",XMR:"Monero",DASH:"Dash",ZEC:"Zcash",XEC:"eCash",BSV:"Bitcoin SV",IOTX:"IoTeX",ANKR:"Ankr",CFX:"Conflux",CKB:"Nervos Network",EGLD:"MultiversX Elrond",KSM:"Kusama",WOO:"WOO Network",GMX:"GMX",DYDX:"dYdX",MASK:"Mask Network",ID:"SPACE ID",EDU:"Open Campus",ARKM:"Arkham",ALT:"AltLayer",PIXEL:"Pixels",PORTAL:"Portal",XAI:"Xai",MANTA:"Manta Network",AEVO:"Aevo",ETHFI:"ether.fi",EIGEN:"EigenLayer",USUAL:"Usual",MOVE:"Movement",ME:"Magic Eden",PENGU:"Pudgy Penguins",VIRTUAL:"Virtuals Protocol",AI16Z:"ai16z",FARTCOIN:"Fartcoin",TRUMP:"Official Trump",MELANIA:"Melania Meme",HYPE:"Hyperliquid",JASMY:"JasmyCoin",AR:"Arweave",BTT:"BitTorrent",WIN:"WINkLink",HOT:"Holo",TFUEL:"Theta Fuel",CELR:"Celer Network",OGN:"Origin Protocol",STORJ:"Storj",SKL:"SKALE",COTI:"COTI",REQ:"Request",RLC:"iExec RLC",NMR:"Numeraire",OCEAN:"Ocean Protocol",AGIX:"SingularityNET",USDC:"USD Coin",USDT:"Tether",DAI:"Dai",FDUSD:"First Digital USD",TUSD:"TrueUSD",BUSD:"Binance USD"};
+function coinName(sym) { return COIN_NAMES[base(sym)] || ""; }
+function resolveCoinSearch(raw) {
+  var q = String(raw || "").trim().toLowerCase(); if (!q) return null;
+  var firstToken = q.split(/[\s\u2014-]+/)[0].replace(/[^a-z0-9]/g, "").toUpperCase();
+  if (firstToken && state.universe.has(firstToken + "USDT")) return firstToken + "USDT";
+  var compact = q.replace(/[^a-z0-9]/g, "").toUpperCase();
+  var direct = compact.endsWith("USDT") ? compact : compact + "USDT";
+  if (state.universe.has(direct)) return direct;
+  var best = null, bestScore = 0;
+  state.universe.forEach(function (sym) {
+    var b = base(sym), name = coinName(sym).toLowerCase();
+    var score = 0;
+    if (name === q) score = 100;
+    else if (name && name.indexOf(q) === 0) score = 80;
+    else if (name && name.indexOf(q) >= 0) score = 60;
+    else if (b.toLowerCase().indexOf(q) === 0) score = 40;
+    if (score > bestScore) { bestScore = score; best = sym; }
+  });
+  return bestScore >= 60 ? best : null;
+}
+
 function ago(ts) {
   if (!ts) return "—";
   var s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
@@ -1511,10 +1686,10 @@ function viewOverview() {
   }).join("");
   var latest = state.signals.slice(0, 8).map(function (sg) {
     var cur = (state.tickers.get(sg.sym) || {}).price || sg.price;
-    return "<tr><td><a href='#coin/" + sg.sym + "'><b>" + esc(base(sg.sym)) + "/USDT</b></a></td>" +
-      "<td><span class='badge badge-buy'>BUY</span></td>" +
-      "<td>" + esc(sg.method) + "</td><td>" + ago(sg.time) + "</td><td class='num'>" + fmtPrice(sg.price) + "</td>" +
-      "<td class='num " + (cur >= sg.price ? "pos" : "neg") + "'>" + pct(cur, sg.price) + "</td></tr>";
+    return "<tr><td data-label='Coin'><a href='#coin/" + sg.sym + "'><b>" + esc(base(sg.sym)) + "/USDT</b></a></td>" +
+      "<td data-label='Side'><span class='badge badge-buy'>BUY</span></td>" +
+      "<td data-label='Method'>" + esc(sg.method) + "</td><td data-label='When'>" + ago(sg.time) + "</td><td data-label='Signal price' class='num'>" + fmtPrice(sg.price) + "</td>" +
+      "<td data-label='Since' class='num " + (cur >= sg.price ? "pos" : "neg") + "'>" + pct(cur, sg.price) + "</td></tr>";
   }).join("");
   return "<section class='hero'><div class='hero-text'>" +
     "<p class='greeting'>" + greet + ", Ibrahim</p>" +
@@ -1526,7 +1701,10 @@ function viewOverview() {
       "<a class='hero-price' href='#coin/BTCUSDT'><span class='muted small'>Bitcoin</span><div class='big-price'>" + fmtPrice(btc.price) + "</div><span class='" + (btc.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(btc.change) + " today</span></a>" +
       "<a class='hero-price' href='#coin/ETHUSDT'><span class='muted small'>Ethereum</span><div class='big-price'>" + fmtPrice(eth.price) + "</div><span class='" + (eth.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(eth.change) + " today</span></a>" +
     "</div></section>" +
-    "<section class='panel heat-panel'><h2>RSI heatmap</h2><p class='muted'>1-hour RSI of " + heat.length + (state.heatScope === "halal" ? " halal-screened" : "") + " coins, updated " + ago(state.lastCheck) + ". Tap a zone to filter. Halal screening research, not a fatwa.</p>" +
+    "<section class='panel heat-panel'><h2>RSI heatmap</h2><p class='muted'>1-hour RSI \u00b7 showing " +
+    (shown.length < filtered.length ? "lowest " + shown.length + " of " + filtered.length : "all " + filtered.length) +
+    (state.heatScope === "halal" ? " halal-screened" : "") + " coins by RSI, updated " + ago(state.lastCheck) +
+    ". Tap a zone to filter. Halal screening research, not a fatwa.</p>" +
     scopeButtons("heat", state.heatScope, heatAll.length, halalCount()) +
     (heat.length ? "<div class='zone-bar' role='group' aria-label='RSI zones'>" + zoneBar + "</div>" : "") +
     "<div class='chips'>" + zoneChips + "</div>" +
@@ -1536,7 +1714,7 @@ function viewOverview() {
     "<div class='section-head'><h2>Scanner zones</h2><a class='muted' href='#scanners'>All scanners</a></div>" +
     "<div class='grid zone-grid'>" + METHODS.slice(0, 4).map(zoneCard).join("") + "</div>" +
     "<section class='panel' style='margin-top:18px'><h2>Latest confirmed signals</h2>" +
-    (latest ? "<div class='table-wrap'><table><thead><tr><th>Coin</th><th>Side</th><th>Method</th><th>When</th><th class='num'>Signal price</th><th class='num'>Since</th></tr></thead><tbody>" + latest + "</tbody></table></div>"
+    (latest ? "<div class='table-wrap'><table class='latest-table'><thead><tr><th>Coin</th><th>Side</th><th>Method</th><th>When</th><th class='num'>Signal price</th><th class='num'>Since</th></tr></thead><tbody>" + latest + "</tbody></table></div>"
             : "<div class='empty'>No confirmed signal yet in this session. New confirmed coins will appear here and pop up on screen.</div>") +
     "<h3 style='margin-top:16px'>Signal alerts</h3><p class='muted small'>Spot BUY signals only \u2014 in spot you buy first and exit after profit, so there are no futures-style short signals. EARLY \u201cBUY forming\u201d alerts warn one tick before confirmation; confirmed BUY alerts fire on the live candle, without waiting for it to close. Signal popups are on by default (one at a time, newest replaces the previous); every alert also collects in the bell notifications (newest on top). Turn popups, sound or desktop alerts off or on inside the bell panel. No Telegram alerts.</p></section>";
 }
@@ -1551,7 +1729,7 @@ function viewMethod(id) {
   if (!m) return "<div class='empty'>Method not found. <a href='#scanners'>Back to scanners</a></div>";
   var c = counts(id, state.scanScope);
   var rows = (state.results[id] || []).filter(function (r) { return r.stage === state.methodTab && (state.scanScope !== "halal" || HALAL_SET[base(r.sym)]); });
-  if (state.methodFilter) rows = rows.filter(function (r) { return r.sym.indexOf(state.methodFilter.toUpperCase()) >= 0; });
+  if (state.methodFilter) { var mf = state.methodFilter.toLowerCase(); rows = rows.filter(function (r) { return r.sym.toLowerCase().indexOf(mf) >= 0 || coinName(r.sym).toLowerCase().indexOf(mf) >= 0; }); }
   if (state.methodSort === "change") rows.sort(function (a, b) { return b.change - a.change; });
   else if (state.methodSort === "volume") rows.sort(function (a, b) { return b.quoteVol - a.quoteVol; });
   else if (state.methodSort === "price") rows.sort(function (a, b) { return b.price - a.price; });
@@ -1571,9 +1749,10 @@ function viewMethod(id) {
       "<option value='change'" + (state.methodSort === "change" ? " selected" : "") + ">24h change</option>" +
       "<option value='volume'" + (state.methodSort === "volume" ? " selected" : "") + ">24h volume</option>" +
       "<option value='price'" + (state.methodSort === "price" ? " selected" : "") + ">Price</option></select>" +
-    "<input id='method-filter' type='search' placeholder='Filter coins' aria-label='Filter coins' value='" + esc(state.methodFilter) + "'></div></div>" +
-    (rows.length ? "<div class='rows'>" + rows.slice(0, 80).map(function (r) { return coinRow(r, id); }).join("") + "</div>" +
-      (rows.length > 80 ? "<p class='muted small'>Showing first 80 of " + rows.length + ". Use filter to narrow down.</p>" : "")
+    "<input id='method-filter' type='search' placeholder='Filter by name or symbol, e.g. Bitcoin' aria-label='Filter coins' value='" + esc(state.methodFilter) + "'></div></div>" +
+    (rows.length ? "<div class='rows'>" + rows.slice(0, state.methodLimit).map(function (r) { return coinRow(r, id); }).join("") + "</div>" +
+      (rows.length > state.methodLimit ? "<p class='muted small'>Showing best " + state.methodLimit + " of " + rows.length + ".</p>" +
+        "<button type='button' class='show-all' id='method-show-more'>Show more (" + Math.min(30, rows.length - state.methodLimit) + " more)</button>" : "")
       : "<div class='empty'>No " + state.methodTab + " coins in " + esc(m.name) + " right now. The scanner re-checks live on every Binance stream update.</div>") +
     "</section>";
 }
@@ -1588,7 +1767,7 @@ function viewPulse() {
   });
   function heatRows(list) {
     return list.map(function (h) {
-      return "<tr><td><a href='#coin/" + h.sym + "'><b>" + esc(base(h.sym)) + "/USDT</b></a></td><td class='num'>" + h.rsi.toFixed(1) + "</td>" +
+      return "<tr><td><a class='pulse-coin-link' href='#coin/" + h.sym + "'><b>" + esc(base(h.sym)) + "/USDT</b></a></td><td class='num'>" + h.rsi.toFixed(1) + "</td>" +
         "<td class='num " + (h.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(h.change) + "</td>" +
         "<td>" + (h.rsi >= 70 || h.rsi <= 30 ? "<span class='pill pill-red'>Monitoring</span>" : "") + "</td></tr>";
     }).join("");
@@ -1599,7 +1778,7 @@ function viewPulse() {
     "<section class='panel'><h2>Lowest RSI (1H)</h2><div class='table-wrap'><table><thead><tr><th>Coin</th><th class='num'>RSI</th><th class='num'>24h</th><th></th></tr></thead><tbody>" + heatRows(heat.slice(-12).reverse()) + "</tbody></table></div></section>" +
     "</div>" +
     "<section class='panel'><h2>Top movers (24h)</h2><div class='table-wrap'><table><thead><tr><th>Coin</th><th class='num'>Price</th><th class='num'>24h</th><th class='num'>Volume</th></tr></thead><tbody>" +
-    movers.map(function (e) { return "<tr><td><a href='#coin/" + e[0] + "'><b>" + esc(base(e[0])) + "/USDT</b></a></td><td class='num'>" + fmtPrice(e[1].price) + "</td><td class='num pos'>" + fmtPct(e[1].change) + "</td><td class='num'>$" + fmtVol(e[1].quoteVol) + "</td></tr>"; }).join("") +
+    movers.map(function (e) { return "<tr><td><a class='pulse-coin-link' href='#coin/" + e[0] + "'><b>" + esc(base(e[0])) + "/USDT</b></a></td><td class='num'>" + fmtPrice(e[1].price) + "</td><td class='num pos'>" + fmtPct(e[1].change) + "</td><td class='num'>$" + fmtVol(e[1].quoteVol) + "</td></tr>"; }).join("") +
     "</tbody></table></div></section>" +
     "<section class='panel'><h2>Monitoring — ready coins</h2><p class='muted small'>One checklist tick missing. A confirmed signal can come any time.</p>" +
     (monitoring.length ? "<div class='rows'>" + monitoring.slice(0, 20).map(function (x) {
@@ -1647,9 +1826,15 @@ function syncWaLinks() {
   document.querySelectorAll("[data-wa-owner]").forEach(function (a) { a.href = owner; });
   document.querySelectorAll("[data-wa-dev]").forEach(function (a) { a.href = dev; });
 }
+function waDismissed() {
+  try { return sessionStorage.getItem("alphaWaFloatClosed") === "1"; } catch (e) { return false; }
+}
 function updateWaFloat() {
   if (typeof document === "undefined") return;
   var f = document.getElementById("wa-float"); if (!f) return;
+  var wrap = document.getElementById("wa-float-wrap");
+  if (waDismissed()) { if (wrap) wrap.hidden = true; return; }
+  if (wrap) wrap.hidden = false;
   var stack = document.getElementById("signal-stack");
   var panel = document.getElementById("notif-panel");
   var hide = (stack && !stack.hidden) || (panel && !panel.hidden) ||
@@ -1671,6 +1856,7 @@ function viewPricing() {
         "<p class='muted'>" + esc(plan.period) + (plan.note ? " · " + esc(plan.note) : "") + "</p>" +
         "<ul class='plain-list'>" + includes + "</ul>" + waButton(plan) + "</section>";
     }).join("") + "</div>" +
+    "<p class='muted small' style='margin-top:12px'>Honest note: 3 months and 6 months both work out to about PKR 1,333 a month. The 6-month plan gives longer access at the same monthly price \u2014 it is not cheaper per month.</p>" +
     "<section class='panel' style='margin-top:18px'><h2>How it works</h2><ol class='plain-list'>" +
     "<li>Pick a plan.</li><li>Message the owner, " + esc(waOwnerName()) + ", on WhatsApp and pay.</li><li>Receive your access details.</li></ol>" +
     "<h3 style='margin-top:16px'>Payment methods</h3>" +
@@ -2037,6 +2223,16 @@ function render(force) {
       drawChart(r.arg.toUpperCase()); paintLive(); return;
     }
   }
+  /* Fix10: live refresh on the same coin page must not replace the
+     DOM (that killed chart hover/focus/tab order every ~2s).
+     Redraw the chart in place; hover tip and focus survive. */
+  if (!force && r.name === "coin" && key === lastRouteKey &&
+      document.getElementById("coin-chart")) {
+    drawChart(r.arg.toUpperCase());
+    updateChartCountdown();
+    paintLive();
+    return;
+  }
   placeToastStack();
   if (r.name !== "coin" && state.chartStreams.length) syncChartStream();
   var expandedSyms = [];
@@ -2080,10 +2276,10 @@ function bindView(r) {
     });
   });
   document.querySelectorAll("[data-heat-scope]").forEach(function (b) {
-    b.addEventListener("click", function () { state.heatScope = b.getAttribute("data-heat-scope"); state.heatShowAll = false; render(true); });
+    b.addEventListener("click", function () { setCoinScope(b.getAttribute("data-heat-scope")); state.heatShowAll = false; render(true); });
   });
   document.querySelectorAll("[data-scan-scope]").forEach(function (b) {
-    b.addEventListener("click", function () { state.scanScope = b.getAttribute("data-scan-scope"); render(true); });
+    b.addEventListener("click", function () { setCoinScope(b.getAttribute("data-scan-scope")); state.methodLimit = 30; render(true); });
   });
   document.querySelectorAll("[data-zone]").forEach(function (b) {
     b.addEventListener("click", function () { state.heatZone = b.getAttribute("data-zone"); state.heatShowAll = false; render(true); });
@@ -2091,7 +2287,7 @@ function bindView(r) {
   var showAll = document.getElementById("heat-show-all");
   if (showAll) showAll.addEventListener("click", function () { state.heatShowAll = true; render(true); });
   document.querySelectorAll("[data-tab]").forEach(function (b) {
-    b.addEventListener("click", function () { state.methodTab = b.getAttribute("data-tab"); render(true); });
+    b.addEventListener("click", function () { state.methodTab = b.getAttribute("data-tab"); state.methodLimit = 30; render(true); });
   });
   document.querySelectorAll("[data-tf]").forEach(function (b) {
     b.addEventListener("click", function () {
@@ -2112,7 +2308,9 @@ function bindView(r) {
     });
   }
   var sort = document.getElementById("method-sort");
-  if (sort) sort.addEventListener("change", function () { state.methodSort = sort.value; render(true); });
+  if (sort) sort.addEventListener("change", function () { state.methodSort = sort.value; state.methodLimit = 30; render(true); });
+  var more = document.getElementById("method-show-more");
+  if (more) more.addEventListener("click", function () { state.methodLimit += 30; render(true); });
 }
 function bindRisk() {
   function update() {
@@ -2133,10 +2331,13 @@ function paintLive() {
   if (typeof document === "undefined") return;
   /* watchdog: proactive 23.5h reconnect (Binance 24h limit, also
      covers background-tab timer throttling) + stale detection */
-  [wsMain, wsCandles].forEach(function (conn) {
+  [wsMain].forEach(function (conn) {
     if (!conn.on || !conn.sock) return;
     if (conn.openedAt && Date.now() - conn.openedAt > WS_PROACTIVE_MS) proactiveReconnect(conn);
-    else if (conn.lastMsg && Date.now() - conn.lastMsg > conn.staleMs) proactiveReconnect(conn);
+    else if (conn.lastMsg && Date.now() - conn.lastMsg > conn.staleMs) {
+      conn.staleCount = (conn.staleCount || 0) + 1;
+      proactiveReconnect(conn, conn.staleCount >= 2);
+    }
   });
   syncWsState();
   var ls = liveState();
@@ -2153,7 +2354,7 @@ function paintLive() {
   var banner = document.getElementById("banner");
   if (banner) {
     if (ls.key === "stale") {
-      var msg = "Live data is delayed. Signals below may be old \u2014 last data " + ago(state.lastTicker || state.lastData) + ".";
+      var msg = "Live data is delayed (" + ageText(dataAgeMs()) + "). Signals below may be old \u2014 reconnecting now.";
       banner.hidden = false; banner.className = "banner warn";
       if (banner.textContent !== msg) banner.textContent = msg;
     } else banner.hidden = true;
@@ -2164,6 +2365,11 @@ function boot() {
   document.getElementById("year").textContent = new Date().getFullYear();
   if (CFG.aboutUs) { var ab = document.getElementById("footer-about"); ab.hidden = false; ab.textContent = CFG.aboutUs; }
   syncWaLinks(); updateWaFloat();
+  var waClose = document.getElementById("wa-float-close");
+  if (waClose) waClose.addEventListener("click", function () {
+    try { sessionStorage.setItem("alphaWaFloatClosed", "1"); } catch (e) {}
+    updateWaFloat();
+  });
   var menuBtn = document.getElementById("menu-btn"), sidebar = document.getElementById("sidebar"), backdrop = document.getElementById("drawer-backdrop");
   function setDrawer(open) {
     if (!sidebar) return;
@@ -2261,6 +2467,7 @@ function boot() {
   setDrawer(false);
   var bell = document.getElementById("bell-btn");
   loadPopupPref();
+  loadCoinScope();
   loadNotifications();
   renderToastStack();
   bell.addEventListener("click", function () {
@@ -2269,15 +2476,19 @@ function boot() {
   });
   var search = document.getElementById("global-search");
   search.addEventListener("change", function () {
-    var q = search.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    var q = search.value.trim();
     if (!q) return;
-    var sym = q.endsWith("USDT") ? q : q + "USDT";
-    if (state.universe.has(sym)) { location.hash = "#coin/" + sym; search.value = ""; }
+    var sym = resolveCoinSearch(q);
+    if (sym) { location.hash = "#coin/" + sym; search.value = ""; }
     else { search.setCustomValidity("Coin not found: " + q); search.reportValidity(); setTimeout(function () { search.setCustomValidity(""); }, 2000); }
   });
   window.addEventListener("hashchange", function () { render(true); window.scrollTo(0, 0); });
   document.addEventListener("visibilitychange", function () {
-    if (!document.hidden && state.started) { resumeWs(); runScan(); render(false); }
+    if (!document.hidden && state.started) {
+      resumeWs();
+      if (dataAgeMs() > 60000) maybeRefreshBootstrap(true);
+      runScan(); render(false);
+    }
   });
   window.addEventListener("online", function () { if (state.started) resumeWs(); });
   document.addEventListener("keydown", function (e) {
@@ -2287,7 +2498,7 @@ function boot() {
     if (state.started) { runScan(); render(true); return; }
     state.started = true; state.booted = true;
     var list = document.getElementById("coin-list");
-    list.innerHTML = rankedSymbols().map(function (s2) { return "<option value='" + base(s2) + "'>"; }).join("");
+    list.innerHTML = rankedSymbols().map(function (s2) { var nm = coinName(s2); return "<option value='" + base(s2) + (nm ? " \u2014 " + nm : "") + "'>"; }).join("");
     connectWs();
     connectWs2();
     runScan();
@@ -2304,11 +2515,10 @@ function boot() {
         }).catch(function () {});
       }
     }, 2000);
-    setInterval(function () { if (!state.wsOn) loadTickers().catch(function () {}); }, 10000);
     setInterval(function () {
-      if (!state.apiMode) return;
-      fetchBootstrap().then(function (p) { if (applyBootstrap(p)) { saveSnapshot(p); runScan(); } }).catch(function () {});
-    }, 25000);
+      if (!state.wsOn && !document.hidden) loadTickers().catch(function () {});
+    }, 30000); /* backup only, hidden tab paused */
+    setInterval(function () { maybeRefreshBootstrap(false); }, 60000);
     var refreshIdx = 0;
     setInterval(function () {
       if (state.apiMode) return;
@@ -2329,14 +2539,16 @@ function boot() {
     });
   }
   window.__alphaLive = { onKlineEvent: onKlineEvent, scheduleScan: scheduleScan, runScanDirty: runScanDirty, maybeSignal: maybeSignal,
-    streamPlan: function () { var m = klineStreams(["15m", "1h"]), sec = klineStreams(["30m", "4h"]), agg = aggStreams();
-      return { main: m, second: sec, agg: agg, mainCount: 1 + m.length, secondCount: sec.length + agg.length,
+    streamPlan: function () { var m = klineStreams(["15m"]);
+      return { main: m, second: [], agg: [], mainCount: 1 + m.length, secondCount: 0,
         endpoints: WS_ENDPOINTS.slice(), endpointIdx: wsEndpointIdx, proactiveMs: WS_PROACTIVE_MS }; },
+    aggregateFrom15: aggregateFrom15, liveState: liveState, dataAgeMs: dataAgeMs,
+    notifScore: notifScore, rankedNotifications: rankedNotifications,
     onAggTrade: onAggTrade, onDepthEvent: onDepthEvent, flushAgg: flushAgg, resumeWs: resumeWs,
     loadChartHistory: loadChartHistory, mergeCandles: mergeCandles, maybeLoadOlder: maybeLoadOlder,
     restInfo: function () { return { bases: REST_BASES.slice(), base: REST_BASES[restIdx] }; },
     wsInfo: function () { return { endpoint: WS_ENDPOINTS[wsEndpointIdx], mainOn: wsMain.on, candlesOn: wsCandles.on,
-      mainRetry: wsMain.retry, candlesRetry: wsCandles.retry, lastAgg: state.lastAgg }; }, liveChartTick: liveChartTick, patchLiveCandle: patchLiveCandle, syncChartStream: syncChartStream, notifySignal: notifySignal, dismissToast: dismissToast, clearToasts: clearToasts, armToast: armToast, openNotifications: openNotifications, closeNotifications: closeNotifications, setPopups: setPopups, clearNotifications: clearNotifications, loadNotifications: loadNotifications };
+      mainRetry: wsMain.retry, candlesRetry: wsCandles.retry, lastAgg: state.lastAgg, quickCloses: wsMain.quickCloses, endpointIdx: wsEndpointIdx }; }, liveChartTick: liveChartTick, patchLiveCandle: patchLiveCandle, syncChartStream: syncChartStream, notifySignal: notifySignal, setCoinScope: setCoinScope, notifScopeLabel: notifScopeLabel, dismissToast: dismissToast, clearToasts: clearToasts, armToast: armToast, openNotifications: openNotifications, closeNotifications: closeNotifications, setPopups: setPopups, clearNotifications: clearNotifications, loadNotifications: loadNotifications };
   var snap = loadSnapshot();
   if (snap && applyBootstrap(snap, true)) startLive(); /* instant paint from last visit */
   fetchBootstrap().then(function (p) {

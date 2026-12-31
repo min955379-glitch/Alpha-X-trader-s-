@@ -98,8 +98,8 @@ async function build() {
 }
 async function getPayload() {
   var now = Date.now();
-  if (cache.payload && now - cache.ts < 25000) return cache.payload;
-  if (cache.payload && now - cache.ts < 180000) {
+  if (cache.payload && now - cache.ts < 20000) return cache.payload;
+  if (cache.payload && now - cache.ts < 45000) {
     if (!cache.building) cache.building = build().then(function(p){ cache.payload=p; cache.ts=Date.now(); cache.building=null; })
       .catch(function(){ cache.building=null; });
     return cache.payload;
@@ -111,7 +111,14 @@ async function getPayload() {
 module.exports = async function handler(req, res) {
   try {
     var payload = await getPayload();
-    res.setHeader("Cache-Control", "public, s-maxage=25, stale-while-revalidate=180");
+    var etag = '"' + payload.ts + "-" + payload.count + "-" + payload.deepCount + '"';
+    res.setHeader("Cache-Control", "public, s-maxage=15, stale-while-revalidate=30");
+    res.setHeader("ETag", etag);
+    if (req.headers && req.headers["if-none-match"] === etag) {
+      res.statusCode = 304;
+      res.end();
+      return;
+    }
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.statusCode = 200;
     res.end(JSON.stringify(payload));
