@@ -16,7 +16,8 @@
     { "source": "/assets/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }] },
     { "source": "/(robots.txt|sitemap.xml|manifest.webmanifest)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=3600, stale-while-revalidate=86400" }] },
     { "source": "/(index.html|)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] },
-    { "source": "/(scanners|market-pulse|risk-watch|pricing|guides|guides/(.*))", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] },
+    { "source": "/(scanners|market-pulse|risk-watch|pricing|guides)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] },
+    { "source": "/guides/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] },
     { "source": "/methods/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=60, stale-while-revalidate=600" }] },
     { "source": "/saad-owner-portal-8k4m", "headers": [
       { "key": "Cache-Control", "value": "no-store, private" },
