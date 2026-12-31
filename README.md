@@ -146,7 +146,7 @@ Monthly PKR 1,499 · 3 months PKR 3,999 (Popular) · 6 months PKR 7,999.
 
 ## Contact
 
-- Owner (sales/subscription): Saad Khan — WhatsApp buttons across the
+- Owner (sales/subscription): Ch.Saad — WhatsApp buttons across the
   site (floating button, hero, pricing plans, sidebar, topbar, footer)
   open `https://wa.me/923420300393` with a prefilled subscription
   message; plan buttons include the plan name and price.

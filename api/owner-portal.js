@@ -354,7 +354,7 @@ var ADMIN_HTML = String.raw`
 <div class="admin-layout">
   <aside class="admin-sidebar" aria-label="Admin menu">
     <span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 L12 5 L19 19 M8.5 14 H15.5"/></svg></span><span class="brand-name">Alpha-X-trader-s-</span></span>
-    <p class="admin-owner">Admin Portal · Saad Khan</p>
+    <p class="admin-owner">Admin Portal · Ch.Saad</p>
     <button type="button" class="admin-navbtn active" data-admin-nav="dashboard"><span aria-hidden="true">▦</span>Dashboard</button>
     <button type="button" class="admin-navbtn" data-admin-nav="members"><span aria-hidden="true">☰</span>Members</button>
     <button type="button" class="admin-navbtn" data-admin-nav="add"><span aria-hidden="true">＋</span>Add Member</button>
