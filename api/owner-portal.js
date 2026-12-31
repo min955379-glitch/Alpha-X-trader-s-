@@ -76,6 +76,115 @@ function adminPage() {
   return ADMIN_HTML.replace('<script src="assets/admin.js"></script>',
     "<script>\n" + ADMIN_JS + "\n</script>");
 }
+/* ---- Supabase backend (service role, server only) ---- */
+var SB_URL = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
+var SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+function sbReady() { return !!(SB_URL && SB_KEY); }
+async function sb(path, method, body, extraHeaders) {
+  var headers = { "apikey": SB_KEY, "Authorization": "Bearer " + SB_KEY,
+    "Content-Type": "application/json" };
+  Object.keys(extraHeaders || {}).forEach(function (k) { headers[k] = extraHeaders[k]; });
+  var r = await fetch(SB_URL + "/rest/v1/" + path, {
+    method: method || "GET", headers: headers,
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  var text = await r.text();
+  var data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) {}
+  if (!r.ok) {
+    var msg = (data && (data.message || data.hint)) || ("Supabase error " + r.status);
+    var err = new Error(msg); err.status = r.status; throw err;
+  }
+  return data;
+}
+function genLicence() {
+  var chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", out = "AX-", bytes = crypto.randomBytes(12);
+  for (var j = 0; j < 12; j++) { if (j && j % 4 === 0) out += "-"; out += chars[bytes[j] % chars.length]; }
+  return out; /* AX-XXXX-XXXX-XXXX = 14 alphanumeric characters */
+}
+function cleanMember(body) {
+  var username = String(body.username || "").trim().slice(0, 60);
+  var devices = Math.max(1, Math.min(100, Math.floor(Number(body.devices) || 0)));
+  var dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  if (!username || !devices || !dateRe.test(body.start || "") || !dateRe.test(body.expiry || ""))
+    return null;
+  var status = ["", "active", "paused", "expired"].indexOf(body.statusOverride || "") >= 0 ?
+    (body.statusOverride || "") : "";
+  return { username: username,
+    password_hash: sha256(username.replace(/\s+/g, "") + "1234"),
+    plan: String(body.plan || "").slice(0, 120),
+    plan_id: String(body.planId || "three").slice(0, 30),
+    plan_months: Math.max(1, Math.min(24, Math.floor(Number(body.planMonths) || 1))),
+    devices: devices, start_date: body.start, expiry_date: body.expiry,
+    status_override: status, updated_at: new Date().toISOString() };
+}
+function publicMember(m) {
+  return { id: m.id, username: m.username, plan: m.plan, plan_id: m.plan_id,
+    plan_months: m.plan_months, devices: m.devices, start_date: m.start_date,
+    expiry_date: m.expiry_date, status_override: m.status_override,
+    licence_last4: m.licence_last4 };
+}
+function sendJson(res, status, obj) {
+  headers(res, "application/json; charset=utf-8");
+  res.statusCode = status;
+  res.end(JSON.stringify(obj));
+}
+async function handleDataAction(req, res, body) {
+  if (!sbReady()) return sendJson(res, 503, { ok: false, error: "Backend not configured" });
+  try {
+    if (body.action === "data") {
+      var members = await sb("alpha_members?select=*&order=created_at.desc");
+      var settings = await sb("alpha_settings?key=eq.pricing&select=value");
+      return sendJson(res, 200, { ok: true, backend: "supabase",
+        members: (members || []).map(publicMember),
+        pricing: settings && settings[0] ? settings[0].value : null });
+    }
+    if (body.action === "member_create") {
+      var row = cleanMember(body);
+      if (!row) return sendJson(res, 400, { ok: false, error: "Check username, devices and dates." });
+      for (var attempt = 0; attempt < 5; attempt++) {
+        var licence = genLicence();
+        row.licence_hash = sha256(licence);
+        row.licence_last4 = licence.slice(-4);
+        try {
+          var created = await sb("alpha_members", "POST", row,
+            { "Prefer": "return=representation" });
+          return sendJson(res, 200, { ok: true, member: publicMember(created[0]), licence: licence });
+        } catch (e) {
+          if (e.status === 409 && /licence/.test(e.message)) continue;
+          if (e.status === 409) return sendJson(res, 409, { ok: false, error: "Username already exists." });
+          throw e;
+        }
+      }
+      return sendJson(res, 500, { ok: false, error: "Could not generate a unique licence key." });
+    }
+    if (body.action === "member_update") {
+      var upd = cleanMember(body);
+      if (!upd || !body.id) return sendJson(res, 400, { ok: false, error: "Check member details." });
+      var updated = await sb("alpha_members?id=eq." + encodeURIComponent(body.id),
+        "PATCH", upd, { "Prefer": "return=representation" });
+      if (!updated || !updated.length) return sendJson(res, 404, { ok: false, error: "Member not found." });
+      return sendJson(res, 200, { ok: true, member: publicMember(updated[0]) });
+    }
+    if (body.action === "member_delete") {
+      if (!body.id) return sendJson(res, 400, { ok: false, error: "Missing member id." });
+      await sb("alpha_members?id=eq." + encodeURIComponent(body.id), "DELETE");
+      return sendJson(res, 200, { ok: true });
+    }
+    if (body.action === "pricing_save") {
+      var pricing = body.pricing;
+      if (!pricing || !Array.isArray(pricing.plans) || pricing.plans.length !== 3)
+        return sendJson(res, 400, { ok: false, error: "Pricing must have 3 plans." });
+      await sb("alpha_settings", "POST",
+        { key: "pricing", value: pricing, updated_at: new Date().toISOString() },
+        { "Prefer": "resolution=merge-duplicates" });
+      return sendJson(res, 200, { ok: true });
+    }
+    return sendJson(res, 400, { ok: false, error: "Unknown action." });
+  } catch (e) {
+    return sendJson(res, 502, { ok: false, error: String(e.message || e).slice(0, 200) });
+  }
+}
 function readBody(req) {
   return new Promise(function (resolve) {
     if (req.body && typeof req.body === "object") return resolve(req.body);
@@ -147,88 +256,277 @@ var ADMIN_HTML = String.raw`
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23161d2e'/%3E%3Cpath d='M18 44 L32 18 L46 44 M24 34 H40' stroke='%231fd1a3' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/styles.css">
 </head>
-<body>
-<header class="topbar">
-  <span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 L12 5 L19 19 M8.5 14 H15.5"/></svg></span><span class="brand-name">Alpha-X-trader-s-</span></span>
-  <span class="live-pill"><span class="dot dot-amber"></span>Admin Portal</span>
-  <form method="post" action="/saad-owner-portal-8k4m" class="admin-logout"><input type="hidden" name="action" value="logout"><button class="btn" type="submit">Log out</button></form>
-</header>
-<main class="view admin-view">
-  <h1>Admin Portal</h1>
-  <div class="notice notice-amber" role="status">
-    <strong>Owner portal.</strong> This page is protected by the owner sign-in.
-    Honest limit: users, licence keys and config edits below are saved only in this browser (local storage) until the Supabase backend phase connects them. They do not yet control live website access, payments or plans on the server. Use Export to save a config file.
+<body class="admin-body">
+<div class="admin-layout">
+  <aside class="admin-sidebar" aria-label="Admin menu">
+    <span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 L12 5 L19 19 M8.5 14 H15.5"/></svg></span><span class="brand-name">Alpha-X-trader-s-</span></span>
+    <p class="admin-owner">Admin Portal · Saad Khan</p>
+    <button type="button" class="admin-navbtn active" data-admin-nav="dashboard"><span aria-hidden="true">▦</span>Dashboard</button>
+    <button type="button" class="admin-navbtn" data-admin-nav="members"><span aria-hidden="true">☰</span>Members</button>
+    <button type="button" class="admin-navbtn" data-admin-nav="add"><span aria-hidden="true">＋</span>Add Member</button>
+    <button type="button" class="admin-navbtn" data-admin-nav="pricing"><span aria-hidden="true">◆</span>Memberships / Pricing</button>
+    <button type="button" class="admin-navbtn" data-admin-nav="settings"><span aria-hidden="true">⚙</span>Settings</button>
+    <form method="post" action="/saad-owner-portal-8k4m" class="admin-logout admin-logout-side"><input type="hidden" name="action" value="logout"><button class="admin-navbtn" type="submit"><span aria-hidden="true">⎋</span>Log out</button></form>
+  </aside>
+  <div class="admin-main-wrap">
+    <header class="admin-topbar">
+      <span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 L12 5 L19 19 M8.5 14 H15.5"/></svg></span><span class="brand-name">Alpha-X-trader-s-</span></span>
+      <span class="live-pill"><span class="dot dot-amber"></span><span id="backend-pill">Admin Portal</span></span>
+      <form method="post" action="/saad-owner-portal-8k4m" class="admin-logout"><input type="hidden" name="action" value="logout"><button class="btn" type="submit">Log out</button></form>
+    </header>
+    <main class="view admin-view">
+      <section data-admin-page="dashboard" aria-labelledby="dash-h">
+        <div class="admin-page-head"><div><h1 id="dash-h">Dashboard</h1>
+        <p class="muted admin-sub">Members, licences and expiry at a glance.</p></div>
+        <button type="button" class="btn btn-primary" data-admin-goto="add">＋ Add member</button></div>
+        <div class="notice notice-amber" role="status">
+          <strong>Owner portal.</strong> Protected by the owner sign-in.
+          <span data-storage-note>Checking Supabase backend…</span>
+          User login is not activated on the public website yet.
+        </div>
+        <div class="admin-stats">
+          <div class="admin-stat"><span>Total members</span><b id="stat-total">0</b></div>
+          <div class="admin-stat"><span>Active</span><b class="stat-green" id="stat-active">0</b></div>
+          <div class="admin-stat"><span>Expiring in 7 days</span><b class="stat-amber" id="stat-expiring">0</b></div>
+          <div class="admin-stat"><span>Expired</span><b class="stat-red" id="stat-expired">0</b></div>
+        </div>
+        <section class="panel admin-panel" aria-labelledby="recent-h">
+          <div class="admin-panel-head"><h2 id="recent-h">Recent members</h2>
+          <button type="button" class="btn" data-admin-goto="members">View all members</button></div>
+          <div id="dash-members"></div>
+        </section>
+      </section>
+
+      <section data-admin-page="members" aria-labelledby="members-h" hidden>
+        <div class="admin-page-head"><div><h1 id="members-h">Members</h1>
+        <p class="muted admin-sub">Users and licence keys. Edit devices, plan or expiry any time. <span data-storage-note></span></p></div>
+        <button type="button" class="btn btn-primary" data-admin-goto="add">＋ Add member</button></div>
+        <label class="admin-search">Search member
+          <input id="member-search" type="search" autocomplete="off" placeholder="Search by username or licence key…"></label>
+        <p class="muted small" id="user-status" role="status" aria-live="polite"></p>
+        <div id="user-list" class="user-list"></div>
+      </section>
+
+      <section data-admin-page="add" aria-labelledby="add-h" hidden>
+        <div class="admin-page-head"><div><h1 id="add-h">Add Member</h1>
+        <p class="muted admin-sub">Write the username, choose plan and device limit (1, 2, 3 or a custom number), then Generate. A password and licence key are created and a ready copy-paste message appears below. <span data-storage-note></span> User login is not activated on the live website yet.</p></div></div>
+        <section class="panel admin-panel">
+        <form id="user-form" class="admin-form">
+          <label>Username <input name="username" type="text" autocomplete="off" required placeholder="e.g. Ali"></label>
+          <div class="admin-two">
+          <div class="dd-field">
+            <span class="dd-label" id="plan-label">Plan</span>
+            <div class="dd" data-dd="plan">
+              <button type="button" class="dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="plan-label plan-val">
+                <span class="dd-val" id="plan-val">3 months — PKR 3,999</span>
+                <svg class="dd-chev" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="dd-menu" role="listbox" aria-labelledby="plan-label" hidden></div>
+              <input type="hidden" name="plan" value="three">
+            </div>
+          </div>
+          <div class="dd-field">
+            <span class="dd-label" id="devices-label">Device limit</span>
+            <div class="dd" data-dd="devices">
+              <button type="button" class="dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="devices-label devices-val">
+                <span class="dd-val" id="devices-val">2 devices</span>
+                <svg class="dd-chev" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="dd-menu" role="listbox" aria-labelledby="devices-label" hidden>
+                <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="1"><span>1 device</span><span class="dd-check" aria-hidden="true">✓</span></button>
+                <button type="button" class="dd-opt" role="option" aria-selected="true" data-value="2"><span>2 devices</span><span class="dd-check" aria-hidden="true">✓</span></button>
+                <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="3"><span>3 devices</span><span class="dd-check" aria-hidden="true">✓</span></button>
+                <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="custom"><span>Custom devices</span><span class="dd-check" aria-hidden="true">✓</span></button>
+              </div>
+              <input type="hidden" name="devices" value="2">
+            </div>
+          </div>
+          </div>
+          <label id="custom-devices-wrap" hidden>Custom device count (any number, 1–100) <input name="customDevices" type="number" min="1" max="100" step="1" inputmode="numeric" placeholder="e.g. 7"></label>
+          <label>Expiry date (auto from plan — change only if needed) <input name="expiry" type="date"></label>
+          <div class="btn-row"><button class="btn btn-primary admin-generate" type="submit">Generate account + licence key</button></div>
+          <p class="muted small" id="add-status" role="status" aria-live="polite"></p>
+        </form>
+        <div id="copy-card" class="copy-card" hidden>
+          <div class="copy-head">
+            <strong>Copy this message and send it to the user</strong>
+            <button type="button" class="btn copy-btn" id="copy-msg-btn" aria-label="Copy message" title="Copy message">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span id="copy-msg-label">Copy</span>
+            </button>
+          </div>
+          <textarea id="copy-msg" class="copy-msg" readonly rows="16" aria-label="Message to send to the user"></textarea>
+          <p class="muted small" id="copy-status" role="status" aria-live="polite"></p>
+        </div>
+        </section>
+      </section>
+
+      <section data-admin-page="pricing" aria-labelledby="pricing-h" hidden>
+        <div class="admin-page-head"><div><h1 id="pricing-h">Memberships / Pricing</h1>
+        <p class="muted admin-sub">Change plan names, prices, duration, labels and payment method names. <span data-storage-note></span> Saved plans are used in Add Member, Edit Member and the copy message.</p></div></div>
+        <section class="panel admin-panel">
+          <form id="pricing-form" class="admin-form">
+            <div id="pricing-editor" class="pricing-editor"></div>
+            <fieldset><legend>Payment methods (names only — no account numbers)</legend>
+              <div class="admin-three">
+                <label>Method 1 <input name="pay1" type="text" autocomplete="off"></label>
+                <label>Method 2 <input name="pay2" type="text" autocomplete="off"></label>
+                <label>Method 3 <input name="pay3" type="text" autocomplete="off"></label>
+              </div>
+            </fieldset>
+            <div class="btn-row">
+              <button class="btn btn-primary" type="submit">Save pricing</button>
+              <button class="btn btn-danger" type="button" id="pricing-reset">Reset to defaults</button>
+            </div>
+            <p class="muted small" id="pricing-status" role="status" aria-live="polite"></p>
+          </form>
+        </section>
+        <section class="panel admin-panel" aria-labelledby="pricing-prev-h">
+          <h2 id="pricing-prev-h">Plan preview</h2>
+          <div id="pricing-preview"></div>
+        </section>
+      </section>
+
+      <section data-admin-page="settings" aria-labelledby="settings-h" hidden>
+        <div class="admin-page-head"><div><h1 id="settings-h">Settings</h1>
+        <p class="muted admin-sub">Site config (local only). Edit, preview, then export JSON. Nothing here changes the live website until the exported config is put into the site files.</p></div></div>
+        <section class="panel admin-panel">
+        <form id="admin-form" class="admin-form">
+          <label>Website name <input name="brand" type="text" autocomplete="off"></label>
+          <label>Tagline <input name="tagline" type="text" autocomplete="off"></label>
+          <label>WhatsApp number (international digits, empty = buttons hidden) <input name="whatsappNumber" type="tel" inputmode="numeric" autocomplete="off" placeholder="Not set yet"></label>
+          <label>Owner name <input name="ownerName" type="text" autocomplete="off"></label>
+          <label>About text <textarea name="aboutUs" rows="3"></textarea></label>
+          <label class="check"><input name="pricingOn" type="checkbox"> Show pricing section on main site</label>
+          <fieldset>
+            <legend>Scanner settings</legend>
+            <label>Deep-checklist coins (top by volume) <input name="topN" type="number" min="20" max="400" step="10"></label>
+            <label>RSI period <input name="rsiPeriod" type="number" min="5" max="30" step="1"></label>
+            <label>Oversold RSI <input name="oversold" type="number" min="5" max="50" step="1"></label>
+            <label>Overbought RSI <input name="overbought" type="number" min="50" max="95" step="1"></label>
+          </fieldset>
+          <div class="btn-row">
+            <button class="btn btn-primary" type="submit">Save in this browser</button>
+            <button class="btn" type="button" id="export-btn">Export config JSON</button>
+            <label class="btn file-btn">Import config JSON<input id="import-file" type="file" accept="application/json,.json" hidden></label>
+            <button class="btn btn-danger" type="button" id="reset-btn">Reset local edits</button>
+          </div>
+          <p class="muted small" id="admin-status" role="status" aria-live="polite"></p>
+        </form>
+        </section>
+        <section class="panel admin-panel" aria-labelledby="prev-h">
+          <h2 id="prev-h">Local preview</h2>
+          <div id="admin-preview"></div>
+        </section>
+        <section class="panel admin-panel" aria-labelledby="later-h">
+          <h2 id="later-h">Coming with the backend phase</h2>
+          <ul class="plain-list">
+            <li>Live user accounts: the hidden user sign-in theme is ready in Blood; it will be shown only when Ibrahim says.</li>
+            <li>Licence keys, plan expiry and device limits (1, 2, 3 or a custom number) enforced on the server.</li>
+            <li>Pricing edits and payments connected to the live website — no payment data is shown or stored here.</li>
+          </ul>
+          <p class="muted">No users, payments or server data are faked on this page.</p>
+        </section>
+      </section>
+      <p class="muted small">Alpha-X-trader-s- — educational tool, not financial advice.</p>
+    </main>
   </div>
-  <section class="panel" aria-labelledby="users-h">
-    <h2 id="users-h">Users and licence keys (this browser only)</h2>
-    <p class="muted">Add a person, choose plan and device limit (1, 2 or 3 devices), and a licence key is generated. Saved in this browser only — not enforced on the live website yet.</p>
-    <form id="user-form" class="admin-form">
+</div>
+<nav class="admin-bottomnav" aria-label="Admin quick navigation">
+  <button type="button" class="active" data-admin-nav="dashboard">Dashboard</button>
+  <button type="button" data-admin-nav="members">Members</button>
+  <button type="button" data-admin-nav="add">Add</button>
+  <button type="button" data-admin-nav="pricing">Pricing</button>
+  <button type="button" data-admin-nav="settings">Settings</button>
+</nav>
+
+<div id="edit-modal" class="admin-modal" hidden>
+  <div class="admin-modal-backdrop" data-edit-close></div>
+  <div class="admin-modal-card" role="dialog" aria-modal="true" aria-labelledby="edit-h">
+    <div class="copy-head"><h2 id="edit-h">Edit member</h2>
+      <button type="button" class="btn admin-icon-btn" data-edit-close aria-label="Close edit">×</button></div>
+    <p class="muted small">Change devices, plan or expiry — for example if the client logged in on the wrong phone, or paid for more devices. <span data-storage-note></span></p>
+    <form id="edit-form" class="admin-form">
       <label>Username <input name="username" type="text" autocomplete="off" required></label>
-      <label>Plan
-        <select name="plan">
-          <option>Monthly — PKR 1,499</option>
-          <option selected>3 months — PKR 3,999</option>
-          <option>6 months — PKR 7,999</option>
-        </select>
-      </label>
-      <label>Device limit
-        <select name="devices">
-          <option value="1">1 device</option>
-          <option value="2" selected>2 devices</option>
-          <option value="3">3 devices</option>
-        </select>
-      </label>
-      <label>Expiry date <input name="expiry" type="date"></label>
-      <div class="btn-row"><button class="btn btn-primary" type="submit">Add user + generate licence key</button></div>
-      <p class="muted small" id="user-status" role="status" aria-live="polite"></p>
-    </form>
-    <div id="user-list" class="user-list"></div>
-  </section>
-  <section class="panel" aria-labelledby="cfg-h">
-    <h2 id="cfg-h">Site config (local only)</h2>
-    <p class="muted">Edit, preview, then export JSON. Nothing here changes the live website until the exported config is put into the site files.</p>
-    <form id="admin-form" class="admin-form">
-      <label>Website name <input name="brand" type="text" autocomplete="off"></label>
-      <label>Tagline <input name="tagline" type="text" autocomplete="off"></label>
-      <label>WhatsApp number (international digits, empty = buttons hidden) <input name="whatsappNumber" type="tel" inputmode="numeric" autocomplete="off" placeholder="Not set yet"></label>
-      <label>Owner name <input name="ownerName" type="text" autocomplete="off"></label>
-      <label>About text <textarea name="aboutUs" rows="3"></textarea></label>
-      <label class="check"><input name="pricingOn" type="checkbox"> Show pricing section on main site</label>
-      <fieldset>
-        <legend>Plans</legend>
-        <div class="admin-plans" id="admin-plans"></div>
-      </fieldset>
-      <fieldset>
-        <legend>Scanner settings</legend>
-        <label>Deep-checklist coins (top by volume) <input name="topN" type="number" min="20" max="400" step="10"></label>
-        <label>RSI period <input name="rsiPeriod" type="number" min="5" max="30" step="1"></label>
-        <label>Oversold RSI <input name="oversold" type="number" min="5" max="50" step="1"></label>
-        <label>Overbought RSI <input name="overbought" type="number" min="50" max="95" step="1"></label>
-      </fieldset>
-      <div class="btn-row">
-        <button class="btn btn-primary" type="submit">Save in this browser</button>
-        <button class="btn" type="button" id="export-btn">Export config JSON</button>
-        <label class="btn file-btn">Import config JSON<input id="import-file" type="file" accept="application/json,.json" hidden></label>
-        <button class="btn btn-danger" type="button" id="reset-btn">Reset local edits</button>
+      <div class="admin-two">
+      <div class="dd-field">
+        <span class="dd-label" id="edit-plan-label">Plan</span>
+        <div class="dd" data-dd="edit-plan">
+          <button type="button" class="dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="edit-plan-label edit-plan-val">
+            <span class="dd-val" id="edit-plan-val">3 months — PKR 3,999</span>
+            <svg class="dd-chev" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="dd-menu" role="listbox" aria-labelledby="edit-plan-label" hidden></div>
+          <input type="hidden" name="plan" value="three">
+        </div>
       </div>
-      <p class="muted small" id="admin-status" role="status" aria-live="polite"></p>
+      <div class="dd-field">
+        <span class="dd-label" id="edit-devices-label">Device limit</span>
+        <div class="dd" data-dd="edit-devices">
+          <button type="button" class="dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="edit-devices-label edit-devices-val">
+            <span class="dd-val" id="edit-devices-val">2 devices</span>
+            <svg class="dd-chev" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="dd-menu" role="listbox" aria-labelledby="edit-devices-label" hidden>
+            <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="1"><span>1 device</span><span class="dd-check" aria-hidden="true">✓</span></button>
+            <button type="button" class="dd-opt" role="option" aria-selected="true" data-value="2"><span>2 devices</span><span class="dd-check" aria-hidden="true">✓</span></button>
+            <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="3"><span>3 devices</span><span class="dd-check" aria-hidden="true">✓</span></button>
+            <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="custom"><span>Custom devices</span><span class="dd-check" aria-hidden="true">✓</span></button>
+          </div>
+          <input type="hidden" name="devices" value="2">
+        </div>
+      </div>
+      </div>
+      <label id="edit-custom-wrap" hidden>Custom device count (any number, 1–100) <input name="customDevices" type="number" min="1" max="100" step="1" inputmode="numeric" placeholder="e.g. 7"></label>
+      <div class="admin-two">
+        <label>Start date <input name="start" type="date"></label>
+        <label>Expiry date <input name="expiry" type="date"></label>
+      </div>
+      <label class="check"><input name="recalc" type="checkbox" checked> Recalculate expiry from start date + plan duration when plan changes</label>
+      <div class="dd-field">
+        <span class="dd-label" id="edit-status-label">Status</span>
+        <div class="dd" data-dd="edit-status">
+          <button type="button" class="dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="edit-status-label edit-status-val">
+            <span class="dd-val" id="edit-status-val">Auto (from expiry date)</span>
+            <svg class="dd-chev" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="dd-menu" role="listbox" aria-labelledby="edit-status-label" hidden>
+            <button type="button" class="dd-opt" role="option" aria-selected="true" data-value=""><span>Auto (from expiry date)</span><span class="dd-check" aria-hidden="true">✓</span></button>
+            <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="active"><span>Active</span><span class="dd-check" aria-hidden="true">✓</span></button>
+            <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="paused"><span>Paused</span><span class="dd-check" aria-hidden="true">✓</span></button>
+            <button type="button" class="dd-opt" role="option" aria-selected="false" data-value="expired"><span>Expired</span><span class="dd-check" aria-hidden="true">✓</span></button>
+          </div>
+          <input type="hidden" name="status" value="">
+        </div>
+      </div>
+      <p class="muted small" id="edit-licence"></p>
+      <div class="btn-row">
+        <button class="btn btn-primary" type="submit">Save changes</button>
+        <button class="btn" type="button" data-edit-close>Cancel</button>
+      </div>
+      <p class="muted small" id="edit-status-msg" role="status" aria-live="polite"></p>
     </form>
-  </section>
-  <section class="panel" aria-labelledby="prev-h">
-    <h2 id="prev-h">Local preview</h2>
-    <div id="admin-preview"></div>
-  </section>
-  <section class="panel" aria-labelledby="later-h">
-    <h2 id="later-h">Coming with the backend phase</h2>
-    <ul class="plain-list">
-      <li>Live user accounts: the hidden user sign-in theme is ready in Blood; it will be shown only when Ibrahim says.</li>
-      <li>Licence keys, plan expiry and device limits (1, 2 or 3 devices) enforced on the server.</li>
-      <li>Payments and renewals — no payment data is shown or stored here.</li>
-    </ul>
-    <p class="muted">No users, payments or server data are faked on this page.</p>
-  </section>
-  <p class="muted small">Alpha-X-trader-s- — educational tool, not financial advice.</p>
-</main>
+    <div id="edit-copy-wrap" class="copy-card" hidden>
+      <div class="copy-head"><strong>Updated message — copy and send</strong>
+        <button type="button" class="btn copy-btn" id="edit-copy-btn" aria-label="Copy updated message"><span id="edit-copy-label">Copy</span></button></div>
+      <textarea id="edit-copy-msg" class="copy-msg" readonly rows="14" aria-label="Updated message to send to the user"></textarea>
+      <div class="btn-row"><button type="button" class="btn btn-primary" data-edit-close>Done</button></div>
+    </div>
+  </div>
+</div>
+
+<div id="delete-modal" class="admin-modal" hidden>
+  <div class="admin-modal-backdrop" data-delete-close></div>
+  <div class="admin-modal-card admin-modal-small" role="alertdialog" aria-modal="true" aria-labelledby="delete-h" aria-describedby="delete-text">
+    <h2 id="delete-h">Delete member?</h2>
+    <p class="muted" id="delete-text">This removes the member from this browser.</p>
+    <div class="btn-row">
+      <button type="button" class="btn btn-danger admin-delete-confirm" id="delete-confirm">Delete member</button>
+      <button type="button" class="btn" data-delete-close>Cancel</button>
+    </div>
+  </div>
+</div>
+<div id="admin-toast" class="admin-toast" role="status" aria-live="polite" hidden></div>
 <script src="assets/config.js"></script>
 <script src="assets/admin.js"></script>
 </body>
@@ -236,10 +534,15 @@ var ADMIN_HTML = String.raw`
 `;
 var ADMIN_JS = String.raw`
 /* Alpha-X-trader-s- Admin Portal — generated by Blood source.
-   Local-only until sign-in + backend are added last. No server data. */
+   Theme 1 Sidebar Dashboard. Members/pricing sync to Supabase via
+   the authenticated owner-portal server API; localStorage is the
+   honest offline fallback when the backend is unreachable. */
 (function () {
 "use strict";
 var KEY = "alpha-x-trader-s-admin-config";
+var USERS_KEY = "alpha-x-admin-users-v1";
+var PRICING_KEY = "alpha-x-admin-pricing-v1";
+var PUBLIC_SITE = "https://alpha-x-trader-s.vercel.app/";
 var base = JSON.parse(JSON.stringify(window.SITE_CONFIG || {}));
 var cfg = load();
 function load() {
@@ -257,21 +560,733 @@ function merge(target, src) {
   return target;
 }
 function esc(s) { return String(s === null || s === undefined ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
-var form = document.getElementById("admin-form");
-var status = document.getElementById("admin-status");
-var planKeys = ["monthly", "threeMonth", "sixMonth"];
-function renderPlans() {
-  document.getElementById("admin-plans").innerHTML = planKeys.map(function (k) {
-    var p = (cfg.pricing && cfg.pricing[k]) || {};
-    return "<fieldset><legend>" + esc(p.title || k) + "</legend>" +
-      "<label>Plan title <input data-plan='" + k + "' data-field='title' type='text' value='" + esc(p.title || "") + "'></label>" +
-      "<label>Price <input data-plan='" + k + "' data-field='price' type='text' value='" + esc(p.price || "") + "'></label>" +
-      "<label>Period <input data-plan='" + k + "' data-field='period' type='text' value='" + esc(p.period || "") + "'></label>" +
-      "<label>Note <input data-plan='" + k + "' data-field='note' type='text' value='" + esc(p.note || "") + "'></label>" +
-      "<label class='check'><input data-plan='" + k + "' data-field='popular' type='checkbox'" + (p.popular ? " checked" : "") + "> Popular plan</label></fieldset>";
+function $(id) { return document.getElementById(id); }
+var toastTimer = null;
+function toast(msg) {
+  var t = $("admin-toast"); if (!t) return;
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { t.hidden = true; }, 3400);
+}
+
+/* ---------- Pages (Theme 1 sidebar / mobile bottom nav) ---------- */
+var currentPage = "dashboard";
+function showPage(name) {
+  currentPage = name;
+  document.querySelectorAll("[data-admin-page]").forEach(function (p) {
+    p.hidden = p.getAttribute("data-admin-page") !== name;
+  });
+  document.querySelectorAll("[data-admin-nav]").forEach(function (b) {
+    var on = b.getAttribute("data-admin-nav") === name;
+    b.classList.toggle("active", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll("[data-admin-nav]").forEach(function (b) {
+  b.addEventListener("click", function () { showPage(b.getAttribute("data-admin-nav")); });
+});
+document.querySelectorAll("[data-admin-goto]").forEach(function (b) {
+  b.addEventListener("click", function () { showPage(b.getAttribute("data-admin-goto")); });
+});
+
+/* ---------- Pricing / memberships (localStorage, honest) ---------- */
+function defaultPricing() {
+  return {
+    plans: [
+      { id: "monthly", name: "Monthly", price: 1499, months: 1, label: "" },
+      { id: "three", name: "3 months", price: 3999, months: 3, label: "Popular" },
+      { id: "six", name: "6 months", price: 7999, months: 6, label: "Best value" }
+    ],
+    paymentMethods: ["Easypaisa", "JazzCash", "Bank Transfer"]
+  };
+}
+function loadPricing() {
+  try {
+    var p = JSON.parse(localStorage.getItem(PRICING_KEY) || "null");
+    if (p && Array.isArray(p.plans) && p.plans.length === 3) {
+      p.plans.forEach(function (plan, i) {
+        plan.id = defaultPricing().plans[i].id;
+        plan.name = String(plan.name || defaultPricing().plans[i].name);
+        plan.price = Math.max(0, Number(plan.price) || 0);
+        plan.months = Math.max(1, Math.min(24, Math.floor(Number(plan.months) || 1)));
+        plan.label = String(plan.label || "");
+      });
+      if (!Array.isArray(p.paymentMethods)) p.paymentMethods = defaultPricing().paymentMethods;
+      return p;
+    }
+  } catch (e) {}
+  return defaultPricing();
+}
+var pricing = loadPricing();
+function savePricing() {
+  try { localStorage.setItem(PRICING_KEY, JSON.stringify(pricing)); return true; } catch (e) { return false; }
+}
+/* ---------- Supabase backend sync (via owner portal API) ---------- */
+var backendOn = false;
+var usersCache = null;
+function portalApi(action, payload) {
+  var body = { action: action };
+  Object.keys(payload || {}).forEach(function (k) { body[k] = payload[k]; });
+  return fetch(window.location.pathname, {
+    method: "POST", credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  }).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (data) {
+      if (!r.ok || !data.ok) throw new Error(data.error || ("Backend error " + r.status));
+      return data;
+    });
+  });
+}
+function storageNote() {
+  return backendOn ?
+    "Saved in Supabase (server database). Licence keys are stored hashed; the full key is shown only once at generation." :
+    "Backend unreachable — saved in this browser only (local storage fallback).";
+}
+function refreshStorageLabels() {
+  document.querySelectorAll("[data-storage-note]").forEach(function (el) {
+    el.textContent = storageNote();
+  });
+  var pill = $("backend-pill");
+  if (pill) pill.textContent = backendOn ? "Supabase connected" : "Local fallback";
+}
+function mapServerMember(m) {
+  return { id: m.id, username: m.username, password: makePassword(m.username),
+    plan: m.plan, planId: m.plan_id, planMonths: m.plan_months,
+    devices: String(m.devices), start: m.start_date, expiry: m.expiry_date,
+    statusOverride: m.status_override || "",
+    licence: "AX-****-****-" + (m.licence_last4 || "????"),
+    licenceLast4: m.licence_last4 || "", server: true };
+}
+function syncFromBackend() {
+  return portalApi("data").then(function (data) {
+    backendOn = true;
+    usersCache = (data.members || []).map(mapServerMember);
+    if (data.pricing && Array.isArray(data.pricing.plans)) {
+      pricing = data.pricing;
+      savePricing();
+      renderPricingEditor();
+      rebuildPlanDropdowns();
+    }
+    try { localStorage.setItem(USERS_KEY, JSON.stringify(usersCache)); } catch (e) {}
+    refreshStorageLabels();
+    renderUsers();
+    preview();
+  }).catch(function () {
+    backendOn = false;
+    refreshStorageLabels();
+  });
+}
+function fmtPKR(n) { return Number(n || 0).toLocaleString("en-US"); }
+function planLabel(p) { return p.name + " — PKR " + fmtPKR(p.price); }
+function planById(id) {
+  for (var i = 0; i < pricing.plans.length; i++) if (pricing.plans[i].id === id) return pricing.plans[i];
+  return pricing.plans[1];
+}
+function paymentLine() {
+  var names = pricing.paymentMethods.map(function (m) { return String(m || "").trim(); }).filter(Boolean);
+  return names.length ? names.join(" · ") : "Easypaisa · JazzCash · Bank Transfer";
+}
+function renderPricingEditor() {
+  var box = $("pricing-editor"); if (!box) return;
+  box.innerHTML = pricing.plans.map(function (p, i) {
+    return "<fieldset><legend>" + esc(p.name || ("Plan " + (i + 1))) + "</legend>" +
+      "<label>Plan name <input data-pricing-plan='" + i + "' data-pricing-field='name' type='text' autocomplete='off' value='" + esc(p.name) + "'></label>" +
+      "<div class='admin-three'>" +
+      "<label>Price (PKR) <input data-pricing-plan='" + i + "' data-pricing-field='price' type='number' min='0' step='1' inputmode='numeric' value='" + esc(p.price) + "'></label>" +
+      "<label>Duration (months) <input data-pricing-plan='" + i + "' data-pricing-field='months' type='number' min='1' max='24' step='1' inputmode='numeric' value='" + esc(p.months) + "'></label>" +
+      "<label>Label (Popular / Best value) <input data-pricing-plan='" + i + "' data-pricing-field='label' type='text' autocomplete='off' value='" + esc(p.label) + "' placeholder='No label'></label>" +
+      "</div></fieldset>";
+  }).join("");
+  var form = $("pricing-form");
+  if (form) {
+    form.pay1.value = pricing.paymentMethods[0] || "";
+    form.pay2.value = pricing.paymentMethods[1] || "";
+    form.pay3.value = pricing.paymentMethods[2] || "";
+  }
+  renderPricingPreview();
+}
+function renderPricingPreview() {
+  var box = $("pricing-preview"); if (!box) return;
+  box.innerHTML = "<div class='grid grid-3'>" + pricing.plans.map(function (p) {
+    return "<section class='card price-card" + (p.label ? " popular" : "") + "'>" +
+      (p.label ? "<span class='price-tag admin-price-tag'>" + esc(p.label) + "</span>" : "") +
+      "<h3>" + esc(p.name) + "</h3><div class='price-amt'>PKR " + esc(fmtPKR(p.price)) + "</div>" +
+      "<p class='muted'>" + esc(p.months) + (p.months === 1 ? " month" : " months") + " access</p></section>";
+  }).join("") + "</div>" +
+  "<p class='muted'>Payment methods: " + esc(paymentLine()) + " — names only, no account numbers.</p>" +
+  "<p class='muted small'>Preview. " + (backendOn ? "Saved pricing lives in Supabase." : "Backend unreachable: pricing is in this browser only.") + "</p>";
+}
+var pricingForm = $("pricing-form");
+if (pricingForm) pricingForm.addEventListener("submit", function (ev) {
+  ev.preventDefault();
+  var next = defaultPricing();
+  var valid = true;
+  next.plans = pricing.plans.map(function (p, i) {
+    function val(field) {
+      var el = pricingForm.querySelector("[data-pricing-plan='" + i + "'][data-pricing-field='" + field + "']");
+      return el ? el.value.trim() : "";
+    }
+    var name = val("name"), price = Number(val("price")), months = Math.floor(Number(val("months")));
+    if (!name || !(price > 0) || !(months >= 1 && months <= 24)) valid = false;
+    return { id: p.id, name: name, price: price, months: months, label: val("label") };
+  });
+  if (!valid) {
+    $("pricing-status").textContent = "Check every plan: name, price above 0, duration 1–24 months.";
+    return;
+  }
+  next.paymentMethods = [pricingForm.pay1.value.trim(), pricingForm.pay2.value.trim(), pricingForm.pay3.value.trim()];
+  pricing = next;
+  var ok = savePricing();
+  renderPricingEditor();
+  rebuildPlanDropdowns();
+  preview();
+  if (backendOn) {
+    portalApi("pricing_save", { pricing: pricing }).then(function () {
+      $("pricing-status").textContent = "Pricing saved in Supabase. Add Member and copy messages now use these plans.";
+      toast("Pricing saved in Supabase");
+    }).catch(function (err) {
+      $("pricing-status").textContent = "Supabase save failed: " + err.message + " Kept in this browser.";
+    });
+  } else {
+    $("pricing-status").textContent = ok ?
+      "Pricing saved in this browser only (backend unreachable). Add Member and copy messages now use these plans." :
+      "Could not save pricing in this browser.";
+    if (ok) toast("Pricing saved in this browser");
+  }
+});
+var pricingReset = $("pricing-reset");
+if (pricingReset) pricingReset.addEventListener("click", function () {
+  try { localStorage.removeItem(PRICING_KEY); } catch (e) {}
+  pricing = defaultPricing();
+  renderPricingEditor();
+  rebuildPlanDropdowns();
+  preview();
+  $("pricing-status").textContent = "Pricing reset to defaults: Monthly PKR 1,499 · 3 months PKR 3,999 · 6 months PKR 7,999.";
+  toast("Pricing reset to defaults");
+  if (backendOn) portalApi("pricing_save", { pricing: pricing }).catch(function () {});
+});
+
+/* ---------- Custom dark dropdowns ---------- */
+function initDropdown(dd, onChange) {
+  var btn = dd.querySelector(".dd-btn"), menu = dd.querySelector(".dd-menu"),
+    val = dd.querySelector(".dd-val"), hidden = dd.querySelector("input[type=hidden]");
+  function opts() { return Array.prototype.slice.call(dd.querySelectorAll(".dd-opt")); }
+  function close(focusBtn) {
+    menu.hidden = true; btn.setAttribute("aria-expanded", "false");
+    if (focusBtn) btn.focus();
+  }
+  function open(focusOpt) {
+    document.querySelectorAll(".dd-menu").forEach(function (m) { if (m !== menu) m.hidden = true; });
+    document.querySelectorAll(".dd-btn").forEach(function (b) { if (b !== btn) b.setAttribute("aria-expanded", "false"); });
+    menu.hidden = false; btn.setAttribute("aria-expanded", "true");
+    if (focusOpt) {
+      var sel = menu.querySelector("[aria-selected=true]") || opts()[0];
+      if (sel) sel.focus();
+    }
+  }
+  function choose(opt, silent) {
+    opts().forEach(function (o) { o.setAttribute("aria-selected", o === opt ? "true" : "false"); });
+    hidden.value = opt.getAttribute("data-value");
+    val.textContent = opt.querySelector("span").textContent;
+    close(!silent);
+    if (onChange && !silent) onChange(opt);
+  }
+  function setValue(value) {
+    var list = opts(), found = null;
+    list.forEach(function (o) { if (o.getAttribute("data-value") === String(value)) found = o; });
+    if (found) choose(found, true);
+    return !!found;
+  }
+  function bindOpts() {
+    opts().forEach(function (opt, i) {
+      if (opt.getAttribute("data-bound")) return;
+      opt.setAttribute("data-bound", "1");
+      opt.addEventListener("click", function () { choose(opt); });
+      opt.addEventListener("keydown", function (ev) {
+        var list = opts();
+        if (ev.key === "ArrowDown") { ev.preventDefault(); (list[i + 1] || list[0]).focus(); }
+        else if (ev.key === "ArrowUp") { ev.preventDefault(); (list[i - 1] || list[list.length - 1]).focus(); }
+        else if (ev.key === "Home") { ev.preventDefault(); list[0].focus(); }
+        else if (ev.key === "End") { ev.preventDefault(); list[list.length - 1].focus(); }
+        else if (ev.key === "Escape") { ev.preventDefault(); close(true); }
+        else if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); choose(opt); }
+      });
+    });
+  }
+  btn.addEventListener("click", function () { menu.hidden ? open(false) : close(false); });
+  btn.addEventListener("keydown", function (ev) {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); open(true); }
+    if (ev.key === "Escape") close(false);
+  });
+  document.addEventListener("click", function (ev) { if (!dd.contains(ev.target)) close(false); });
+  bindOpts();
+  return { btn: btn, menu: menu, hidden: hidden, opts: opts, close: close,
+    setValue: setValue, bindOpts: bindOpts,
+    setOptions: function (options, selected) {
+      menu.innerHTML = options.map(function (o) {
+        return "<button type='button' class='dd-opt' role='option' aria-selected='false' data-value='" +
+          esc(o.value) + "'" + (o.months ? " data-months='" + o.months + "'" : "") +
+          "><span>" + esc(o.label) + "</span><span class='dd-check' aria-hidden='true'>✓</span></button>";
+      }).join("");
+      bindOpts();
+      if (!setValue(selected) && opts()[0]) choose(opts()[0], true);
+    } };
+}
+function deviceOptions() {
+  return [
+    { value: "1", label: "1 device" }, { value: "2", label: "2 devices" },
+    { value: "3", label: "3 devices" }, { value: "custom", label: "Custom devices" }
+  ];
+}
+function setDeviceDropdown(ddObj, wrap, input, devices) {
+  var n = Math.max(1, Math.min(100, Math.floor(Number(devices) || 2)));
+  if (n <= 3) {
+    ddObj.setValue(String(n));
+    if (wrap) wrap.hidden = true;
+  } else {
+    ddObj.setValue("custom");
+    if (wrap) wrap.hidden = false;
+    if (input) input.value = n;
+  }
+}
+function readDevices(hiddenVal, customVal) {
+  if (hiddenVal !== "custom") return Math.max(1, Math.min(100, Math.floor(Number(hiddenVal) || 0)));
+  return Math.max(1, Math.min(100, Math.floor(Number(customVal) || 0)));
+}
+
+/* ---------- Members ---------- */
+function loadUsers() {
+  if (usersCache) return usersCache;
+  try { var u = JSON.parse(localStorage.getItem(USERS_KEY) || "[]"); usersCache = Array.isArray(u) ? u : []; }
+  catch (e) { usersCache = []; }
+  return usersCache;
+}
+function saveUsers(users) {
+  usersCache = users;
+  try { localStorage.setItem(USERS_KEY, JSON.stringify(users)); return true; } catch (e) { return false; }
+}
+function randBytes(n) {
+  var bytes = new Uint8Array(n);
+  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+  else for (var i = 0; i < n; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return bytes;
+}
+function licenceKey() {
+  // Ibrahim size rule: AX-XXXX-XXXX-XXXX = 14 alphanumeric chars
+  // (12 crypto-random). Unique per member; main secret.
+  var chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", out = "AX-", bytes = randBytes(12);
+  for (var j = 0; j < 12; j++) { if (j && j % 4 === 0) out += "-"; out += chars[bytes[j] % chars.length]; }
+  return out;
+}
+function makePassword(username) {
+  // Ibrahim rule: simple member password = username (spaces removed,
+  // case preserved) + 1234. Example: Ali -> Ali1234.
+  // Honest note: this password is weak/easy to guess; the long
+  // licence key above is the main secret for each member.
+  return String(username || "").replace(/\s+/g, "") + "1234";
+}
+function isoDate(d) {
+  var m = String(d.getMonth() + 1), day = String(d.getDate());
+  return d.getFullYear() + "-" + (m.length < 2 ? "0" + m : m) + "-" + (day.length < 2 ? "0" + day : day);
+}
+function addMonths(d, months) {
+  var out = new Date(d.getFullYear(), d.getMonth() + months, 1);
+  var last = new Date(out.getFullYear(), out.getMonth() + 1, 0).getDate();
+  out.setDate(Math.min(d.getDate(), last));
+  return out;
+}
+function parseIso(iso) {
+  var p = String(iso || "").split("-");
+  if (p.length !== 3) return null;
+  var d = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+  return isNaN(d.getTime()) ? null : d;
+}
+function fmtDate(iso) {
+  var d = parseIso(iso);
+  if (!d) return iso ? String(iso) : "—";
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+function memberStatus(u) {
+  if (u.statusOverride === "paused") return { key: "paused", label: "Paused", cls: "pill-blue" };
+  if (u.statusOverride === "expired") return { key: "expired", label: "Expired", cls: "pill-red" };
+  if (u.statusOverride === "active") return { key: "active", label: "Active", cls: "pill-green" };
+  var exp = parseIso(u.expiry);
+  if (!exp) return { key: "active", label: "Active", cls: "pill-green" };
+  var today = new Date(); today.setHours(0, 0, 0, 0);
+  var days = Math.round((exp - today) / 86400000);
+  if (days < 0) return { key: "expired", label: "Expired", cls: "pill-red" };
+  if (days <= 7) return { key: "expiring", label: "Expiring", cls: "pill-amber" };
+  return { key: "active", label: "Active", cls: "pill-green" };
+}
+function buildMessage(u) {
+  return "Assalamualaikum " + u.username + ", your Alpha-X-trader-s- account is ready.\n\n" +
+    "Website: " + PUBLIC_SITE + "\n" +
+    "Username: " + u.username + "\n" +
+    "Password: " + u.password + "\n" +
+    "Licence key: " + (String(u.licence).indexOf("****") >= 0 ? "unchanged (ends " + (u.licenceLast4 || "????") + ")" : u.licence) + "\n" +
+    "Plan: " + u.plan + "\n" +
+    "Devices allowed: " + u.devices + "\n" +
+    "Start date: " + fmtDate(u.start) + "\n" +
+    "Expiry date: " + fmtDate(u.expiry) + "\n" +
+    "Payment methods: " + paymentLine() + "\n\n" +
+    "Please login and keep these details private. For help, contact the owner on WhatsApp.";
+}
+function copyText(text, done) {
+  function fallback() {
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta); done(ok);
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+  } else fallback();
+}
+function memberRows(users, indexes) {
+  return indexes.map(function (i, pos) {
+    var u = users[i], st = memberStatus(u);
+    var pw = u.password ?
+      "<span class='pw-row'><code class='pw-mask' data-pw='" + i + "'>••••••••</code>" +
+      "<button class='btn pw-toggle' type='button' data-pw-show='" + i + "'>Show</button></span>" : "";
+    return "<tr>" +
+      "<td data-label='S.No'>" + (pos + 1) + "</td>" +
+      "<td data-label='Member'><strong>" + esc(u.username) + "</strong>" + pw + "</td>" +
+      "<td data-label='Plan'>" + esc(u.plan) + "</td>" +
+      "<td data-label='Devices'>" + esc(u.devices) + "</td>" +
+      "<td data-label='Start'>" + esc(fmtDate(u.start)) + "</td>" +
+      "<td data-label='Expiry'>" + esc(fmtDate(u.expiry)) + "</td>" +
+      "<td data-label='Licence key'><code class='licence-key'>" + esc(u.licence) + "</code></td>" +
+      "<td data-label='Status'><span class='pill " + st.cls + "'>" + st.label + "</span></td>" +
+      "<td data-label='Actions' class='member-actions'>" +
+        "<button class='btn member-act' type='button' data-user-edit='" + i + "'>Edit</button>" +
+        (u.password ? "<button class='btn member-act' type='button' data-user-copy='" + i + "'>Copy</button>" : "") +
+        "<button class='btn btn-danger member-act' type='button' data-user-del='" + i + "'>Delete</button>" +
+      "</td></tr>";
   }).join("");
 }
+function membersTable(users, indexes, emptyText) {
+  if (!indexes.length) return "<p class='muted small'>" + esc(emptyText) + "</p>";
+  return "<div class='members-tablewrap'><table class='members-table'><thead><tr>" +
+    "<th>S.No</th><th>Member</th><th>Plan</th><th>Devices</th><th>Start</th><th>Expiry</th>" +
+    "<th>Licence key</th><th>Status</th><th>Actions</th></tr></thead><tbody>" +
+    memberRows(users, indexes) + "</tbody></table></div>";
+}
+function bindMemberActions(box) {
+  if (!box) return;
+  box.querySelectorAll("[data-user-edit]").forEach(function (btn) {
+    btn.addEventListener("click", function () { openEdit(Number(btn.getAttribute("data-user-edit"))); });
+  });
+  box.querySelectorAll("[data-user-del]").forEach(function (btn) {
+    btn.addEventListener("click", function () { openDelete(Number(btn.getAttribute("data-user-del"))); });
+  });
+  box.querySelectorAll("[data-pw-show]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var i = Number(btn.getAttribute("data-pw-show")), u = loadUsers()[i];
+      var code = box.querySelector("[data-pw='" + i + "']");
+      var showing = btn.textContent === "Hide";
+      if (code) code.textContent = showing ? "••••••••" : (u ? u.password : "");
+      btn.textContent = showing ? "Show" : "Hide";
+    });
+  });
+  box.querySelectorAll("[data-user-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var u = loadUsers()[Number(btn.getAttribute("data-user-copy"))];
+      if (!u) return;
+      showPage("add");
+      showCopyCard(u);
+      copyText(buildMessage(u), function (ok) {
+        $("copy-status").textContent = ok ? "Copied. Paste it in WhatsApp and send it to the user." : "";
+        $("copy-msg-label").textContent = ok ? "Copied ✓" : "Copy";
+        if (ok) toast("Message copied for " + u.username);
+      });
+    });
+  });
+}
+function renderUsers() {
+  var users = loadUsers();
+  var stats = { total: users.length, active: 0, expiring: 0, expired: 0 };
+  users.forEach(function (u) {
+    var k = memberStatus(u).key;
+    if (k === "active") stats.active++;
+    else if (k === "expiring") stats.expiring++;
+    else if (k === "expired") stats.expired++;
+  });
+  if ($("stat-total")) {
+    $("stat-total").textContent = stats.total;
+    $("stat-active").textContent = stats.active;
+    $("stat-expiring").textContent = stats.expiring;
+    $("stat-expired").textContent = stats.expired;
+  }
+  var dash = $("dash-members");
+  if (dash) {
+    dash.innerHTML = membersTable(users, users.slice(0, 5).map(function (_, i) { return i; }),
+      "No members yet. Use Add Member to create the first account.");
+    bindMemberActions(dash);
+  }
+  var box = $("user-list");
+  if (box) {
+    var q = ($("member-search") && $("member-search").value || "").trim().toLowerCase();
+    var indexes = users.map(function (_, i) { return i; }).filter(function (i) {
+      if (!q) return true;
+      var u = users[i];
+      return String(u.username).toLowerCase().indexOf(q) >= 0 ||
+        String(u.licence).toLowerCase().indexOf(q) >= 0;
+    });
+    box.innerHTML = membersTable(users, indexes,
+      users.length ? "No member matches this search." : "No users added in this browser yet.");
+    bindMemberActions(box);
+  }
+}
+var searchInput = $("member-search");
+if (searchInput) searchInput.addEventListener("input", renderUsers);
+
+/* ---------- Add member ---------- */
+var userForm = $("user-form");
+var planDd = null, devicesDd = null, editPlanDd = null, editDevicesDd = null, editStatusDd = null;
+function planOptions() {
+  return pricing.plans.map(function (p) {
+    return { value: p.id, label: planLabel(p) + (p.label ? " · " + p.label : ""), months: p.months };
+  });
+}
+function autoExpiry() {
+  if (userForm) userForm.expiry.value = isoDate(addMonths(new Date(), planById(userForm.plan.value).months));
+}
+function rebuildPlanDropdowns() {
+  if (planDd) planDd.setOptions(planOptions(), userForm.plan.value || "three");
+  var editForm = $("edit-form");
+  if (editPlanDd && editForm) editPlanDd.setOptions(planOptions(), editForm.plan.value || "three");
+  autoExpiry();
+}
+if (userForm) {
+  planDd = initDropdown(userForm.querySelector("[data-dd=plan]"), autoExpiry);
+  devicesDd = initDropdown(userForm.querySelector("[data-dd=devices]"), function (opt) {
+    var custom = opt.getAttribute("data-value") === "custom";
+    $("custom-devices-wrap").hidden = !custom;
+    if (custom) userForm.customDevices.focus();
+  });
+}
+function showCopyCard(user) {
+  var card = $("copy-card"), box = $("copy-msg");
+  box.value = buildMessage(user);
+  $("copy-status").textContent = "";
+  $("copy-msg-label").textContent = "Copy";
+  card.hidden = false;
+  card.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+var copyBtn = $("copy-msg-btn");
+if (copyBtn) copyBtn.addEventListener("click", function () {
+  var box = $("copy-msg");
+  copyText(box.value, function (ok) {
+    $("copy-msg-label").textContent = ok ? "Copied ✓" : "Copy";
+    $("copy-status").textContent = ok ?
+      "Copied. Paste it in WhatsApp and send it to the user." :
+      "Copy did not work here — long-press the message and copy it manually.";
+    if (!ok) { box.focus(); box.select(); }
+  });
+});
+if (userForm) userForm.addEventListener("submit", function (ev) {
+  ev.preventDefault();
+  var username = userForm.username.value.trim();
+  if (!username) return;
+  var devices = readDevices(userForm.devices.value, userForm.customDevices.value);
+  if (!devices) {
+    $("add-status").textContent = "Write the custom device count (1 to 100).";
+    userForm.customDevices.focus();
+    return;
+  }
+  var plan = planById(userForm.plan.value);
+  var today = new Date();
+  var expiry = userForm.expiry.value || isoDate(addMonths(today, plan.months));
+  var start = isoDate(today);
+  if (backendOn) {
+    $("add-status").textContent = "Saving to Supabase…";
+    portalApi("member_create", { username: username, plan: planLabel(plan),
+      planId: plan.id, planMonths: plan.months, devices: devices,
+      start: start, expiry: expiry }).then(function (data) {
+      var user = mapServerMember(data.member);
+      user.licence = data.licence; /* plaintext shown once, here only */
+      var users = loadUsers();
+      users.unshift(user);
+      saveUsers(users);
+      renderUsers();
+      $("add-status").textContent = "Account ready for " + username +
+        " — copy the message below and send it. Saved in Supabase. The full licence key is shown only this once.";
+      toast("Member added: " + username);
+      showCopyCard(user);
+      userForm.username.value = "";
+    }).catch(function (err) {
+      $("add-status").textContent = "Supabase save failed: " + err.message;
+    });
+    return;
+  }
+  var users = loadUsers();
+  var user = { username: username, password: makePassword(username), plan: planLabel(plan),
+    planId: plan.id, planMonths: plan.months, devices: String(devices),
+    start: start, expiry: expiry, statusOverride: "",
+    licence: licenceKey(), created: new Date().toISOString() };
+  users.unshift(user);
+  var ok = saveUsers(users);
+  renderUsers();
+  $("add-status").textContent = ok ?
+    "Account ready for " + username + " — copy the message below and send it. Saved in this browser only (backend unreachable)." :
+    "Could not save in this browser.";
+  if (ok) toast("Member added: " + username);
+  showCopyCard(user);
+  userForm.username.value = "";
+});
+
+/* ---------- Edit member ---------- */
+var editIndex = -1, editOriginalPlan = "";
+var editForm = $("edit-form");
+if (editForm) {
+  editPlanDd = initDropdown(editForm.querySelector("[data-dd=edit-plan]"), function () {
+    if (editForm.recalc.checked) recalcEditExpiry();
+  });
+  editDevicesDd = initDropdown(editForm.querySelector("[data-dd=edit-devices]"), function (opt) {
+    var custom = opt.getAttribute("data-value") === "custom";
+    $("edit-custom-wrap").hidden = !custom;
+    if (custom) editForm.customDevices.focus();
+  });
+  editStatusDd = initDropdown(editForm.querySelector("[data-dd=edit-status]"), null);
+  editForm.start.addEventListener("change", function () {
+    if (editForm.recalc.checked) recalcEditExpiry();
+  });
+}
+function recalcEditExpiry() {
+  var start = parseIso(editForm.start.value) || new Date();
+  editForm.expiry.value = isoDate(addMonths(start, planById(editForm.plan.value).months));
+}
+function openEdit(index) {
+  var u = loadUsers()[index];
+  if (!u || !editForm) return;
+  editIndex = index;
+  editOriginalPlan = u.planId || "";
+  editForm.username.value = u.username || "";
+  var planId = u.planId;
+  if (!planId) {
+    planId = "three";
+    pricing.plans.forEach(function (p) { if (planLabel(p) === u.plan) planId = p.id; });
+  }
+  editPlanDd.setOptions(planOptions(), planId);
+  setDeviceDropdown(editDevicesDd, $("edit-custom-wrap"), editForm.customDevices, u.devices);
+  editForm.start.value = u.start || isoDate(new Date());
+  editForm.expiry.value = u.expiry || "";
+  editForm.recalc.checked = true;
+  editStatusDd.setValue(u.statusOverride || "");
+  $("edit-licence").textContent = "Licence key: " + (u.licence || "—") +
+    (u.password ? " · Password follows the rule username + 1234 and updates if the username changes." : "");
+  $("edit-status-msg").textContent = "";
+  $("edit-copy-wrap").hidden = true;
+  $("edit-modal").hidden = false;
+  document.body.classList.add("admin-modal-open");
+  editForm.username.focus();
+}
+function closeEdit() {
+  $("edit-modal").hidden = true;
+  document.body.classList.remove("admin-modal-open");
+  editIndex = -1;
+}
+document.querySelectorAll("[data-edit-close]").forEach(function (el) {
+  el.addEventListener("click", closeEdit);
+});
+if (editForm) editForm.addEventListener("submit", function (ev) {
+  ev.preventDefault();
+  var users = loadUsers(), u = users[editIndex];
+  if (!u) { closeEdit(); return; }
+  var username = editForm.username.value.trim();
+  if (!username) return;
+  var devices = readDevices(editForm.devices.value, editForm.customDevices.value);
+  if (!devices) {
+    $("edit-status-msg").textContent = "Write the custom device count (1 to 100).";
+    editForm.customDevices.focus();
+    return;
+  }
+  var plan = planById(editForm.plan.value);
+  u.username = username;
+  u.plan = planLabel(plan);
+  u.planId = plan.id;
+  u.planMonths = plan.months;
+  u.devices = String(devices);
+  u.start = editForm.start.value || u.start || isoDate(new Date());
+  if (editForm.recalc.checked && editOriginalPlan && editOriginalPlan !== plan.id) recalcEditExpiry();
+  u.expiry = editForm.expiry.value || u.expiry;
+  u.statusOverride = editForm.status.value || "";
+  u.password = makePassword(username);
+  var ok = saveUsers(users);
+  if (backendOn && u.id) {
+    portalApi("member_update", { id: u.id, username: username, plan: u.plan,
+      planId: u.planId, planMonths: u.planMonths, devices: devices,
+      start: u.start, expiry: u.expiry, statusOverride: u.statusOverride })
+      .catch(function (err) { toast("Supabase update failed: " + err.message); });
+  }
+  renderUsers();
+  $("edit-status-msg").textContent = ok ?
+    "Saved" + (backendOn ? " in Supabase" : "") + ". " + username + " now has " + devices + " device(s), expiry " + fmtDate(u.expiry) + ". Copy the updated message below." :
+    "Could not save in this browser.";
+  if (ok) toast("Member updated: " + username + " · " + devices + " device(s)");
+  $("edit-copy-msg").value = buildMessage(u);
+  $("edit-copy-label").textContent = "Copy";
+  $("edit-copy-wrap").hidden = false;
+  $("edit-copy-wrap").scrollIntoView({ behavior: "smooth", block: "center" });
+});
+var editCopyBtn = $("edit-copy-btn");
+if (editCopyBtn) editCopyBtn.addEventListener("click", function () {
+  copyText($("edit-copy-msg").value, function (ok) {
+    $("edit-copy-label").textContent = ok ? "Copied ✓" : "Copy";
+    if (ok) toast("Updated message copied");
+  });
+});
+
+/* ---------- Delete member (confirm) ---------- */
+var deleteIndex = -1;
+function openDelete(index) {
+  var u = loadUsers()[index];
+  if (!u) return;
+  deleteIndex = index;
+  $("delete-text").textContent = "Delete " + u.username + " (" + u.plan + ", expires " +
+    fmtDate(u.expiry) + ")? This removes the member.";
+  $("delete-modal").hidden = false;
+  document.body.classList.add("admin-modal-open");
+  $("delete-confirm").focus();
+}
+function closeDelete() {
+  $("delete-modal").hidden = true;
+  document.body.classList.remove("admin-modal-open");
+  deleteIndex = -1;
+}
+document.querySelectorAll("[data-delete-close]").forEach(function (el) {
+  el.addEventListener("click", closeDelete);
+});
+var deleteConfirm = $("delete-confirm");
+if (deleteConfirm) deleteConfirm.addEventListener("click", function () {
+  var users = loadUsers(), u = users[deleteIndex];
+  if (!u) { closeDelete(); return; }
+  users.splice(deleteIndex, 1);
+  saveUsers(users);
+  if (backendOn && u.id) {
+    portalApi("member_delete", { id: u.id })
+      .catch(function (err) { toast("Supabase delete failed: " + err.message); });
+  }
+  renderUsers();
+  closeDelete();
+  if ($("user-status")) $("user-status").textContent = "Member deleted: " + u.username;
+  toast("Member deleted: " + u.username);
+});
+document.addEventListener("keydown", function (ev) {
+  if (ev.key !== "Escape") return;
+  if (!$("delete-modal").hidden) closeDelete();
+  else if (!$("edit-modal").hidden) closeEdit();
+});
+
+/* ---------- Settings / site config (local only) ---------- */
+var form = $("admin-form");
+var status = $("admin-status");
 function fill() {
+  if (!form) return;
   form.brand.value = cfg.brand || "";
   form.tagline.value = cfg.tagline || "";
   form.whatsappNumber.value = cfg.whatsappNumber || "";
@@ -282,7 +1297,6 @@ function fill() {
   form.rsiPeriod.value = (cfg.scanner && cfg.scanner.rsiPeriod) || 14;
   form.oversold.value = (cfg.scanner && cfg.scanner.oversold) || 30;
   form.overbought.value = (cfg.scanner && cfg.scanner.overbought) || 70;
-  renderPlans();
   preview();
 }
 function read() {
@@ -298,34 +1312,35 @@ function read() {
   cfg.scanner.rsiPeriod = Math.max(5, Math.min(30, Number(form.rsiPeriod.value) || 14));
   cfg.scanner.oversold = Number(form.oversold.value) || 30;
   cfg.scanner.overbought = Number(form.overbought.value) || 70;
-  document.querySelectorAll("[data-plan]").forEach(function (input) {
-    var k = input.getAttribute("data-plan"), f = input.getAttribute("data-field");
-    cfg.pricing[k] = cfg.pricing[k] || {};
-    cfg.pricing[k][f] = input.type === "checkbox" ? input.checked : input.value;
-  });
   return cfg;
 }
 function preview() {
-  var plans = planKeys.map(function (k) { return cfg.pricing && cfg.pricing[k]; }).filter(Boolean);
-  document.getElementById("admin-preview").innerHTML =
+  var box = $("admin-preview");
+  if (!box) return;
+  box.innerHTML =
     "<p class='muted small'>Brand preview</p><h3>" + esc(cfg.brand) + "</h3><p class='muted'>" + esc(cfg.tagline || "") + "</p>" +
     "<p class='muted small'>WhatsApp: " + (cfg.whatsappNumber ? esc(cfg.ownerName || "") + " (owner)" : "not set — buttons stay hidden") +
     " · Pricing section: " + (cfg.features && cfg.features.pricing === false ? "hidden" : "shown") + "</p>" +
-    "<div class='grid grid-3'>" + plans.map(function (p) {
-      return "<section class='card price-card" + (p.popular ? " popular" : "") + "'>" +
-        (p.popular ? "<span class='price-tag'>Popular</span>" : "") +
-        "<h3>" + esc(p.title) + "</h3><div class='price-amt'>" + esc(p.price) + "</div>" +
-        "<p class='muted'>" + esc(p.period) + (p.note ? " · " + esc(p.note) : "") + "</p></section>";
-    }).join("") + "</div>";
+    "<div class='grid grid-3'>" + pricing.plans.map(function (p) {
+      return "<section class='card price-card" + (p.label ? " popular" : "") + "'>" +
+        (p.label ? "<span class='price-tag admin-price-tag'>" + esc(p.label) + "</span>" : "") +
+        "<h3>" + esc(p.name) + "</h3><div class='price-amt'>PKR " + esc(fmtPKR(p.price)) + "</div>" +
+        "<p class='muted'>" + esc(p.months) + (p.months === 1 ? " month" : " months") + "</p></section>";
+    }).join("") + "</div>" +
+    "<p class='muted small'>Payment methods: " + esc(paymentLine()) + "</p>";
 }
-form.addEventListener("input", function () { read(); preview(); });
-form.addEventListener("submit", function (ev) {
-  ev.preventDefault(); read();
-  try { localStorage.setItem(KEY, JSON.stringify(cfg)); status.textContent = "Saved in this browser only. Export JSON to use it in the site files."; }
-  catch (e) { status.textContent = "Could not save in this browser."; }
-  preview();
-});
-document.getElementById("export-btn").addEventListener("click", function () {
+if (form) {
+  form.addEventListener("input", function () { read(); preview(); });
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault(); read();
+    try { localStorage.setItem(KEY, JSON.stringify(cfg)); status.textContent = "Saved in this browser only. Export JSON to use it in the site files."; }
+    catch (e) { status.textContent = "Could not save in this browser."; }
+    preview();
+    toast("Settings saved in this browser");
+  });
+}
+var exportBtn = $("export-btn");
+if (exportBtn) exportBtn.addEventListener("click", function () {
   read();
   var blob = new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json" });
   var a = document.createElement("a");
@@ -335,7 +1350,8 @@ document.getElementById("export-btn").addEventListener("click", function () {
   setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
   status.textContent = "Config JSON exported. This does not change the live site by itself.";
 });
-document.getElementById("import-file").addEventListener("change", function (ev) {
+var importFile = $("import-file");
+if (importFile) importFile.addEventListener("change", function (ev) {
   var file = ev.target.files[0];
   if (!file) return;
   file.text().then(function (text) {
@@ -344,66 +1360,21 @@ document.getElementById("import-file").addEventListener("change", function (ev) 
     status.textContent = "Imported into this page. Press Save to keep it in this browser.";
   }).catch(function () { status.textContent = "Import failed: that file is not valid config JSON."; });
 });
-document.getElementById("reset-btn").addEventListener("click", function () {
+var resetBtn = $("reset-btn");
+if (resetBtn) resetBtn.addEventListener("click", function () {
   try { localStorage.removeItem(KEY); } catch (e) {}
   cfg = JSON.parse(JSON.stringify(base));
   fill();
   status.textContent = "Local edits reset to the site config.";
 });
-var USERS_KEY = "alpha-x-admin-users-v1";
-function loadUsers() {
-  try { var u = JSON.parse(localStorage.getItem(USERS_KEY) || "[]"); return Array.isArray(u) ? u : []; }
-  catch (e) { return []; }
-}
-function saveUsers(users) {
-  try { localStorage.setItem(USERS_KEY, JSON.stringify(users)); return true; } catch (e) { return false; }
-}
-function licenceKey() {
-  var chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", out = "AX-", bytes = new Uint8Array(16);
-  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
-  else for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-  for (var j = 0; j < 16; j++) { if (j && j % 4 === 0) out += "-"; out += chars[bytes[j] % chars.length]; }
-  return out;
-}
-function renderUsers() {
-  var users = loadUsers(), box = document.getElementById("user-list");
-  if (!box) return;
-  if (!users.length) { box.innerHTML = "<p class='muted small'>No users added in this browser yet.</p>"; return; }
-  box.innerHTML = users.map(function (u, i) {
-    return "<div class='user-row'><div><strong>" + esc(u.username) + "</strong>" +
-      "<span class='muted small block'>" + esc(u.plan) + " · " + esc(u.devices) + " device(s)" +
-      (u.expiry ? " · expires " + esc(u.expiry) : "") + "</span>" +
-      "<code class='licence-key'>" + esc(u.licence) + "</code></div>" +
-      "<button class='btn btn-danger' type='button' data-user-del='" + i + "'>Delete</button></div>";
-  }).join("");
-  box.querySelectorAll("[data-user-del]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var list = loadUsers();
-      list.splice(Number(btn.getAttribute("data-user-del")), 1);
-      saveUsers(list); renderUsers();
-      document.getElementById("user-status").textContent = "User deleted from this browser.";
-    });
-  });
-}
-var userForm = document.getElementById("user-form");
-if (userForm) userForm.addEventListener("submit", function (ev) {
-  ev.preventDefault();
-  var username = userForm.username.value.trim();
-  if (!username) return;
-  var users = loadUsers();
-  var user = { username: username, plan: userForm.plan.value,
-    devices: userForm.devices.value, expiry: userForm.expiry.value,
-    licence: licenceKey(), created: new Date().toISOString() };
-  users.unshift(user);
-  var ok = saveUsers(users);
-  renderUsers();
-  document.getElementById("user-status").textContent = ok ?
-    "Added " + username + " — licence key " + user.licence + " (saved in this browser only)." :
-    "Could not save in this browser.";
-  userForm.reset();
-});
+
+renderPricingEditor();
+rebuildPlanDropdowns();
 renderUsers();
 fill();
+showPage("dashboard");
+refreshStorageLabels();
+syncFromBackend();
 })();
 `;
 module.exports = async function handler(req, res) {
@@ -413,6 +1384,10 @@ module.exports = async function handler(req, res) {
   }
   if (req.method !== "POST") return send(res, 405, loginPage("Method not allowed."));
   var body = await readBody(req);
+  if (body.action && body.action !== "logout" && body.action !== "login") {
+    if (!authed) return sendJson(res, 401, { ok: false, error: "Sign in first." });
+    return handleDataAction(req, res, body);
+  }
   if (body.action === "logout") {
     res.setHeader("Set-Cookie", sessionCookie("", 0));
     res.setHeader("Location", PORTAL_PATH);
@@ -441,4 +1416,5 @@ module.exports = async function handler(req, res) {
 };
 module.exports._test = { sha256: sha256, normUser: normUser, makeSession: makeSession,
   validSession: validSession, sessionCookie: sessionCookie, PORTAL_PATH: PORTAL_PATH,
-  loginPage: loginPage, adminPage: adminPage };
+  loginPage: loginPage, adminPage: adminPage, genLicence: genLicence,
+  cleanMember: cleanMember, sbReady: sbReady };

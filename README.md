@@ -18,9 +18,39 @@ signals. Bearish setups simply show as no-buy/watching. Signals only.
   password only, checked server-side against SHA-256 hashes (no
   plaintext password in the repo), basic rate limiting, signed
   HttpOnly Secure SameSite=Lax session cookie (12h), logout.
-  Honest limit: users/licence keys/config edits inside are saved in
-  that browser only (local storage + export/import JSON) until the
-  Supabase backend phase; they do not yet control live access.
+  Members and pricing persist in Supabase (alpha_members +
+  alpha_settings, RLS enabled, no public access) through the
+  authenticated portal API using SUPABASE_URL +
+  SUPABASE_SERVICE_ROLE_KEY server env vars; licence keys and
+  member passwords are stored hashed, full licence shown once at
+  generation. localStorage is the offline fallback only. Site
+  config edits remain local + export/import JSON. User login is
+  not activated on the public site yet.
+  Theme 1 Sidebar Dashboard: sidebar pages Dashboard / Members /
+  Add Member / Memberships-Pricing / Settings (mobile bottom nav),
+  real local stats (total/active/expiring/expired), members table
+  (S.No, member, plan, devices, start, expiry, licence key, status)
+  with Edit / Copy / Delete on mobile and desktop. Edit changes
+  username, plan, device limit (1, 2, 3 or custom any number),
+  start/expiry and status (auto/active/paused/expired), then shows
+  an updated copy message; Delete asks for confirmation first.
+  Memberships/Pricing editor changes plan names, PKR prices,
+  duration months, Popular/Best value labels and payment method
+  names, with save/reset defaults and plan-card preview; saved
+  plans feed Add Member, Edit Member and copy messages. Pricing
+  edits persist in Supabase; public website pricing reads its
+  built-in defaults until user login activation.
+  Add-user flow: username + plan + device limit (1, 2, 3 or a custom
+  number 1-100) with dark custom dropdowns matching the site
+  background; Generate auto-creates the member password (username with spaces
+  removed + 1234, e.g. Ali1234 — simple by owner rule, so the
+  unique licence key AX-XXXX-XXXX-XXXX (14 alphanumeric
+  characters) is the main secret) + licence
+  key, start date today and expiry auto from the plan (override
+  allowed), then shows a copy-paste message (public website link,
+  username, password, licence key, plan, devices, start + expiry
+  dates, payment method names) with a copy icon. The admin link is
+  never in that message.
 - User sign-in theme + logged-in shell (Pricing replaced by Settings
   with licence time remaining/expiry and owner/developer WhatsApp)
   are built ready hidden in Blood (`blood/site_portal.blood`) and are
