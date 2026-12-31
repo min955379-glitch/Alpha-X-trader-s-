@@ -2053,23 +2053,31 @@ function drawChart(sym) {
       ctx.strokeStyle = "rgba(37,48,74,.75)"; ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
       ctx.fillStyle = "#8a96ad"; ctx.fillText(fmtPrice(price), plotW + 7, yy + 3.5);
     }
-    /* vertical time grid + labels, aligned to global candle index */
-    var labelEvery = Math.max(1, Math.ceil(96 / step)); var lastLabelX = -999;
+    /* vertical time grid + labels, aligned to global candle index.
+       Mobile: shorter labels + measured bounding-box guard, so date
+       labels can never overlap (screenshot bug 31 Dec 2026). */
+    var labelGap = plotW < 520 ? 118 : 104;
+    var labelEvery = Math.max(1, Math.ceil(labelGap / step)); var lastLabelRight = -999;
     var spanMs = candles.length > 1 ? candles[candles.length - 1].t - candles[0].t : 0;
     candles.forEach(function (c, i) {
       var gi = chartView._startI + i;
       if (gi % labelEvery !== 0) return;
-      var x = xOf(i); if (x < 0 || x > plotW || x - lastLabelX < 92) return; lastLabelX = x;
-      ctx.strokeStyle = "rgba(37,48,74,.45)"; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, plotH + volH + rsiH); ctx.stroke();
+      var x = xOf(i); if (x < 0 || x > plotW) return;
       var d = new Date(c.t);
       var lab = coinTf === "1d" || spanMs > 30 * 86400000
         ? d.toLocaleDateString([], { month: "short", day: "numeric", year: spanMs > 300 * 86400000 ? "2-digit" : undefined })
         : spanMs > 86400000
-          ? d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          ? (plotW < 520
+            ? d.toLocaleDateString([], { month: "short", day: "numeric" })
+            : d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))
           : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       ctx.fillStyle = "#8a96ad";
       var tw = ctx.measureText(lab).width;
-      ctx.fillText(lab, Math.max(2, Math.min(x - tw / 2, plotW - tw - 2)), h - 6);
+      var lx = Math.max(2, Math.min(x - tw / 2, plotW - tw - 2));
+      if (lx < lastLabelRight + 12) return;
+      lastLabelRight = lx + tw;
+      ctx.strokeStyle = "rgba(37,48,74,.45)"; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, plotH + volH + rsiH); ctx.stroke();
+      ctx.fillText(lab, lx, h - 6);
     });
     /* volume */
     ctx.strokeStyle = "rgba(37,48,74,.9)"; ctx.beginPath(); ctx.moveTo(0, plotH + 0.5); ctx.lineTo(plotW, plotH + 0.5); ctx.stroke();
