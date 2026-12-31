@@ -472,9 +472,9 @@ body.chart-fs-open{overscroll-behavior:none}
 .chart-fs-tfs{flex:none;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;height:38px;align-items:center;scrollbar-width:none}
 .chart-fs-tfs::-webkit-scrollbar{display:none}
 .chart-fs-tfs .chip{flex:none}
-.chart-wrap:fullscreen .chart-tools,.chart-wrap.chart-fs-fallback .chart-tools{flex:none;height:38px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden}
+.chart-wrap:fullscreen .chart-tools,.chart-wrap.chart-fs-fallback .chart-tools{flex:none;flex-wrap:nowrap;overflow:visible}
 .chart-live-tag{font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
-.chart-wrap:fullscreen .chart-live-tag,.chart-wrap.chart-fs-fallback .chart-live-tag{color:var(--green);min-width:27ch;justify-content:center}
+.chart-wrap:fullscreen .chart-live-tag,.chart-wrap.chart-fs-fallback .chart-live-tag{color:var(--green);justify-content:center}
 .chart-wrap:fullscreen #chart-fs-price,.chart-wrap.chart-fs-fallback #chart-fs-price{color:var(--text);transition:none}
 .chart-book{overflow:hidden;text-overflow:ellipsis}
 #coin-live-price,#chart-fs-price{font-variant-numeric:tabular-nums}
@@ -811,15 +811,17 @@ html.js .seo-prerender:not(.seo-visible){position:absolute!important;width:1px;h
 .chart-tools .chip.active{background:var(--accent);color:#06251c;border-color:var(--accent);font-weight:800}
 .chart-live-btn{color:var(--green);border-color:var(--green);font-weight:800}
 .chart-live-btn[hidden]{display:none}
-/* controls never wrap/overlap or reflow the chart (VEN video):
-   one scrollable row, fixed slots, Reset pinned right */
-.chart-tools{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding-bottom:2px}
-.chart-tools::-webkit-scrollbar{display:none}
-.chart-tools>*{flex:none}
-.chart-tools #chart-reset{margin-left:auto}
-/* buttons first so EMA/RSI/Go live/Reset are always on screen */
-.chart-tools #chart-ema{order:2}.chart-tools #chart-rsi{order:3}
-.chart-tools #chart-live{order:4}.chart-tools #chart-reset{order:5}
-.chart-tools .muted{order:6}.chart-tools .chart-book{order:7;max-width:46vw}
-@media (max-width:560px){.chart-tools{gap:7px}.chart-tools .muted{display:none}.chart-tools .chart-book{max-width:38vw;overflow:hidden;text-overflow:ellipsis}}
+/* beginner controls: ONE row, NO scroll, everything visible even
+   at 320px — short LIVE pill + EMA + RSI + (Go live) + Reset share
+   the width equally and shrink instead of hiding off-screen */
+.chart-tools{flex-wrap:nowrap;overflow:visible;gap:6px;width:100%}
+.chart-tools>*{flex:1 1 0;min-width:0}
+.chart-tools .chart-live-tag{flex:1.35 1 0;justify-content:center;min-height:44px;padding:4px 6px;font-size:13px}
+.chart-tools .chip{justify-content:center;padding:6px 4px;font-size:13.5px;white-space:nowrap}
+.chart-tools #chart-reset{margin-left:0}
+.chart-meta{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin:-4px 0 10px;min-height:0}
+.chart-meta:empty{display:none}
+.chart-meta .chart-book{max-width:100%}
+@media (min-width:761px){.chart-tools>*{flex:0 1 110px}.chart-tools .chart-live-tag{flex:0 1 150px}}
+@media (max-width:560px){.chart-tools{gap:5px}.chart-hint{display:none}.chart-meta{margin-top:-6px}}
 

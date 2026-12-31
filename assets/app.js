@@ -799,8 +799,12 @@ function updateChartCountdown() {
   var mm = Math.floor(left / 60), ss = left % 60;
   var label = coinTf === "1d" ? Math.floor(left / 3600) + "h " + Math.floor((left % 3600) / 60) + "m"
     : (mm < 10 ? "0" : "") + mm + ":" + (ss < 10 ? "0" : "") + ss;
-  var txt = (state.wsOn ? "LIVE" : "Backup live") + " \u00b7 " + coinTf.toUpperCase() + " candle closes in " + label;
+  /* short pill so EMA/RSI/Reset stay visible on small phones;
+     full meaning stays in title/aria for beginners + screen readers */
+  var txt = (state.wsOn ? "LIVE " : "Backup ") + label;
   if (el.textContent !== txt) el.textContent = txt;
+  var full = coinTf.toUpperCase() + " candle closes in " + label;
+  el.title = full; el.setAttribute("aria-label", full);
   el.className = "chart-live-tag" + (state.wsOn ? " on" : "");
 }
 /* Chart history depth (public klines, no API key): Binance allows
@@ -1947,7 +1951,7 @@ function viewCoin(sym, methodId) {
     "<div class='chips'>" + tfs + "</div>" +
     (candles.length ? "<div class='chart-wrap' id='chart-wrap'>" +
       "<div class='chart-fs-head'><span class='chart-fs-title'>" + esc(base(sym)) + "/USDT <b id='chart-fs-price'>" + fmtPrice(t.price) + "</b> <span class='muted' id='chart-fs-tf'>" + coinTf.toUpperCase() + "</span></span><div class='chips chart-fs-tfs'>" + tfs + "</div></div>" +
-      "<div class='chart-tools'><span class='chart-live-tag' id='chart-countdown'>LIVE</span><span class='chart-book' id='chart-book'></span><span class='chart-book' id='chart-history'></span><button type='button' class='chip' id='chart-ema' aria-pressed='true'>EMA</button><button type='button' class='chip' id='chart-rsi' aria-pressed='false'>RSI</button><button type='button' class='chip chart-live-btn' id='chart-live' hidden>Go live</button><span class='muted small'>Drag pan \u00b7 pinch/scroll zoom \u00b7 axis scale \u00b7 crosshair OHLC</span><button type='button' class='chip' id='chart-reset'>Reset</button></div>" +
+      "<div class='chart-tools'><span class='chart-live-tag' id='chart-countdown' title='Candle closing time'>LIVE</span><button type='button' class='chip' id='chart-ema' aria-pressed='true' title='EMA lines on/off'>EMA</button><button type='button' class='chip' id='chart-rsi' aria-pressed='false' title='RSI panel on/off'>RSI</button><button type='button' class='chip chart-live-btn' id='chart-live' hidden title='Back to live candle'>Go live</button><button type='button' class='chip' id='chart-reset' title='Reset chart view'>Reset</button></div><div class='chart-meta'><span class='chart-book' id='chart-book'></span><span class='chart-book' id='chart-history'></span><span class='muted small chart-hint'>Drag pan \u00b7 pinch/scroll zoom \u00b7 axis scale \u00b7 crosshair OHLC</span></div>" +
       "<div class='chart-stage'><canvas class='chart' id='coin-chart' width='1100' height='320' tabindex='0' role='img' aria-label='Interactive candle chart for " + esc(sym) + " " + coinTf + ". Drag to pan, scroll or pinch to zoom, drag the price or time axis to scale, arrow keys pan, plus and minus zoom, F for full screen, 0 resets.'></canvas><div class='chart-tip' id='chart-tip' hidden></div>" +
       "<button type='button' class='chart-fs-btn' id='chart-fs-btn' title='Full screen' aria-label='Full screen' aria-pressed='false'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M8 3H5a2 2 0 0 0-2 2v3'/><path d='M16 3h3a2 2 0 0 1 2 2v3'/><path d='M8 21H5a2 2 0 0 1-2-2v-3'/><path d='M16 21h3a2 2 0 0 0 2-2v-3'/></svg><span class='chart-fs-label'>Full screen</span></button>" +
       "<button type='button' class='chart-fs-close' id='chart-fs-close' title='Exit full screen' aria-label='Exit full screen' hidden><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><path d='M18 6 6 18'/><path d='m6 6 12 12'/></svg></button>" +
