@@ -582,7 +582,7 @@ var state = {
   lastCheck: 0, lastData: 0, bootstrapTs: 0, lastBootstrapFetch: 0, bootstrapEtag: "", wsOn: false, booted: false, initialScanDone: false,
   heatZone: "all", heatScope: "all", scanScope: "all", coinScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage", methodLimit: 30,
   alertsOn: false, popupsOn: true, moreBannerShown: false, moreBannerDone: false, moreBannerUntil: Date.now() + 45000, moreQueued: 0, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false,
-  chartStreams: [], deepStreams: [], chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
+  chartStreams: [], deepStreams: [], aggStreams: [], aggSyncAt: 0, chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
   book: { sym: "", bid: 0, ask: 0, ts: 0 }, aggAt: new Map(), aggSeq: new Map(), lastAgg: 0,
   chartHistLoaded: new Set(), chartHistLoading: new Set(), chartHistDone: new Set(), chartHistFailAt: new Map(),
   notifications: [], notifSeq: 0, notifPanelOpen: false, ws2On: false, earlyAlertAt: new Map(), earlyAlertTimes: [], notifSeen: {}
@@ -716,6 +716,33 @@ function klineStreams(tfs) {
 function aggStreams() {
   return deepSymbols().map(function (sym) { return sym.toLowerCase() + "@aggTrade"; });
 }
+/* Instant alerts (1 Jan 2027): aggTrade (real trades, sub-second)
+   only for coins that can alert next: ready/confirmed candidates +
+   top 30 absolute movers, cap 80. miniTicker/kline push ~1s, so
+   without this the alert floor is ~1s; with it, a candidate tick
+   rechecks in ~16ms. Data stays small (not all deep coins). */
+function syncAggStreams() {
+  if (!state.started || !wsMain.on) return;
+  var now = Date.now();
+  if (now - (state.aggSyncAt || 0) < 400) return;
+  state.aggSyncAt = now;
+  var wantSet = new Set();
+  METHODS.forEach(function (m) {
+    (state.results[m.id] || []).forEach(function (r) {
+      if (r.stage === "ready" || r.stage === "confirmed") wantSet.add(r.sym);
+    });
+  });
+  Array.from(state.tickers.entries())
+    .sort(function (a, b) { return Math.abs(b[1].change || 0) - Math.abs(a[1].change || 0); })
+    .slice(0, 30).forEach(function (e) { wantSet.add(e[0]); });
+  var want = Array.from(wantSet).slice(0, 80).map(function (sym) { return sym.toLowerCase() + "@aggTrade"; });
+  var cur = state.aggStreams || [];
+  var remove = cur.filter(function (x) { return want.indexOf(x) < 0; });
+  var add = want.filter(function (x) { return cur.indexOf(x) < 0; });
+  if (remove.length) wsSend(wsMain, { method: "UNSUBSCRIBE", params: remove, id: 951 }, true);
+  if (add.length) subscribeAll(wsMain, add, 960);
+  if (remove.length || add.length) state.aggStreams = want;
+}
 function makeWsConn(name, path, staleMs) {
   return { name: name, path: path, staleMs: staleMs, sock: null, on: false, retry: 0,
     timer: null, proTimer: null, openedAt: 0, lastMsg: 0, everOpened: false,
@@ -788,7 +815,7 @@ function connectConn(conn) {
     if (conn.proTimer) clearTimeout(conn.proTimer);
     conn.proTimer = setTimeout(function () { proactiveReconnect(conn); }, WS_PROACTIVE_MS);
     if (conn === wsMain) {
-      state.deepStreams = klineStreams(["15m"]); subscribeAll(conn, state.deepStreams, 0);
+      state.deepStreams = klineStreams(["15m"]); subscribeAll(conn, state.deepStreams, 0); state.aggStreams = []; state.aggSyncAt = 0; syncAggStreams();
       state.chartStreams = []; syncChartStream();
     }
     pumpWsSend(conn);
@@ -949,7 +976,7 @@ function syncChartStream() {
 /* aggTrade: real last-trade price between the ~1s miniTicker pushes,
    so forming candles and signal checks move sub-second where trades
    occur. Out-of-order/stale trades are ignored; bursts are coalesced
-   per coin (leading edge + 50ms trailing) so a trade flood cannot
+   per coin (leading edge + 16ms trailing) so a trade flood cannot
    flood the CPU or the DOM. */
 var pendingAgg = new Map(), aggFlushTimer = null, lastAggFlush = 0;
 function onAggTrade(msg) {
@@ -963,9 +990,9 @@ function onAggTrade(msg) {
   state.lastAgg = Date.now();
   pendingAgg.set(sym, price);
   var now = Date.now();
-  if (now - lastAggFlush >= 50) flushAgg();
+  if (now - lastAggFlush >= 16) flushAgg();
   else if (!aggFlushTimer) {
-    aggFlushTimer = setTimeout(function () { aggFlushTimer = null; flushAgg(); }, 50 - (now - lastAggFlush));
+    aggFlushTimer = setTimeout(function () { aggFlushTimer = null; flushAgg(); }, 16 - (now - lastAggFlush));
   }
 }
 function flushAgg() {
@@ -1216,12 +1243,14 @@ function syncDeepStreams() {
 }
 function scheduleScan() {
   if (state.scanTimer || !state.booted || !state.started) return;
-  /* Coalesce stream bursts briefly: affected coins are rechecked
-     within ~16ms of a tick, on the live forming candle. */
-  state.scanTimer = setTimeout(function () {
+  /* Instant: recheck on the next microtask (0ms), live candle. */
+  state.scanTimer = 1;
+  var run = function () {
     state.scanTimer = null;
     if (state.dirty.size) runScanDirty(); else runScan();
-  }, 16);
+  };
+  if (typeof queueMicrotask === "function") queueMicrotask(run);
+  else setTimeout(run, 0);
 }
 /* Rank cache (1s): sorting 737 tickers on every 75ms dirty scan was
    wasted work; volume/change ranks do not need tick precision. */
@@ -1396,6 +1425,7 @@ function runScan() {
   state.lastCheck = now;
   state.resultsVer = (state.resultsVer || 0) + 1;
   state.initialScanDone = true;
+  syncAggStreams();
   paintLive(); render(false);
 }
 function runScanDirty() {
@@ -1430,6 +1460,7 @@ function runScanDirty() {
   state.lastCheck = now;
   state.resultsVer = (state.resultsVer || 0) + 1;
   paintLive();
+  syncAggStreams();
   if (!state.lastDirtyRender || now - state.lastDirtyRender > 500) { state.lastDirtyRender = now; render(false); }
 }
 /* 1-second safety recheck of ready/confirmed candidates only (cheap:
@@ -3204,9 +3235,10 @@ function boot() {
     connectWs();
     connectWs2();
     runScan();
-    setInterval(runScan, 2000); /* safety full recheck; live streams recheck within ~16ms */
-    setInterval(recheckCandidates, 250); /* 250ms recheck: ready/confirmed candidates only */
-    setInterval(syncDeepStreams, 2000); /* new movers get candles+stream within ~2s */
+    setInterval(runScan, 1000); /* safety full recheck; live ticks recheck at 0ms */
+    setInterval(recheckCandidates, 100); /* 100ms recheck: ready/confirmed candidates only */
+    setInterval(syncDeepStreams, 500); /* new movers get candles+stream within ~0.5s */
+    setInterval(syncAggStreams, 500);
     setInterval(paintLive, 1000);
     setInterval(function () {
       updateChartCountdown();
@@ -3248,7 +3280,7 @@ function boot() {
         endpoints: WS_ENDPOINTS.slice(), endpointIdx: wsEndpointIdx, proactiveMs: WS_PROACTIVE_MS }; },
     aggregateFrom15: aggregateFrom15, liveState: liveState, dataAgeMs: dataAgeMs,
     notifScore: notifScore, rankedNotifications: rankedNotifications,
-    onAggTrade: onAggTrade, onDepthEvent: onDepthEvent, flushAgg: flushAgg, resumeWs: resumeWs,
+    onAggTrade: onAggTrade, syncAggStreams: syncAggStreams, onDepthEvent: onDepthEvent, flushAgg: flushAgg, resumeWs: resumeWs,
     loadChartHistory: loadChartHistory, mergeCandles: mergeCandles, maybeLoadOlder: maybeLoadOlder,
     restInfo: function () { return { bases: REST_BASES.slice(), base: REST_BASES[restIdx] }; },
     wsInfo: function () { return { endpoint: WS_ENDPOINTS[wsEndpointIdx], mainOn: wsMain.on, candlesOn: wsCandles.on,
