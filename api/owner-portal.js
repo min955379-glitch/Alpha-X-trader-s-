@@ -74,9 +74,10 @@ function csrfOk(req, body) {
   var site = (req.headers && req.headers["sec-fetch-site"]) || "";
   if (site && site !== "same-origin" && site !== "none") return false;
   var origin = (req.headers && (req.headers.origin || req.headers.referer)) || "";
-  var host = (req.headers && req.headers.host) || "";
-  if (origin && host) {
-    try { if (new URL(origin).host !== host) return false; } catch (e) { return false; }
+  var hosts = [String((req.headers && req.headers.host) || ""),
+    String((req.headers && req.headers["x-forwarded-host"]) || "").split(",")[0].trim()];
+  if (origin && (hosts[0] || hosts[1])) {
+    try { if (hosts.indexOf(new URL(origin).host) < 0) return false; } catch (e) { return false; }
   }
   if (body.action && body.action !== "login" && body.action !== "logout")
     return (req.headers && req.headers["x-alpha-admin"]) === "1";
