@@ -105,7 +105,11 @@ function supportInfo(candles, price) {
 }
 function findOrderBlock(candles) {
   if (!candles || candles.length < 20) return null;
-  for (var i = candles.length - 4; i >= Math.max(1, candles.length - 60); i--) {
+  /* OB-early fix (1 Jan 2027, TWT proof): a zone must be visible as
+     soon as displacement starts, not only after a +3% pump finished.
+     ICT order block = last down candle before displacement/BOS; the
+     strict displacement+FVG+BOS checks still gate Confirmed. */
+  for (var i = candles.length - 3; i >= Math.max(1, candles.length - 60); i--) {
     var c = candles[i];
     if (c.c >= c.o) continue;
     var move = 0, dispPct = 0, dispBody = 0;
@@ -118,7 +122,7 @@ function findOrderBlock(candles) {
       }
     }
     var invalidated = candles.slice(i + 1).some(function (x) { return x.c < c.l; });
-    if (move > 0.03 && !invalidated) {
+    if (move > 0.018 && !invalidated) {
       /* Strict quality (client/Gemini): displacement + FVG + BOS. */
       var fvg = false;
       for (var k = i + 2; k < Math.min(candles.length, i + 7); k++)
@@ -293,31 +297,43 @@ function evalMethod(id, d) {
     var a = atr(c1h);
     var left = ob && c1h.slice(ob.i + 1).some(function (c) { return c.h > ob.high * 1.01; });
     var near = ob && Math.abs(price / ob.high - 1) < Math.max(0.02, a / price * 1.5) && price >= ob.low * 0.99;
-    /* Latest retest candle (live forming 15M included: no close wait). */
+    /* Latest retest candle (live forming 15M included: no close wait).
+       A wick below the zone that closes back inside still counts as a
+       retest (TWT proof: wick under zone, then reaction) — only a
+       close below the zone low invalidates. */
     var retestC = null;
     if (ob) for (var ri = c15.length - 1; ri >= 0; ri--) {
       var rc = c15[ri];
       if (rc.t && ob.t && rc.t <= ob.t) break;
-      if (rc.l <= ob.high * 1.01 && rc.l >= ob.low * 0.98) { retestC = rc; break; }
+      if (rc.l <= ob.high * 1.002 && rc.c >= ob.low * 0.99) { retestC = rc; break; }
     }
     if (ob && !retestC) for (var rj = c1h.length - 1; rj > ob.i; rj--) {
-      if (c1h[rj].l <= ob.high * 1.01 && c1h[rj].l >= ob.low * 0.98) { retestC = c1h[rj]; break; }
+      if (c1h[rj].l <= ob.high * 1.002 && c1h[rj].c >= ob.low * 0.99) { retestC = c1h[rj]; break; }
     }
     var retestAt = candleT(retestC);
     var retestFresh = retestAt !== null && now - retestAt <= 90 * 60000;
     var pumpedPct = ob ? (price / ob.high - 1) * 100 : 0;
-    var notPumped = ob && price > ob.high && price <= ob.high * 1.008;
-    var setupAt = retestAt || (ob ? ob.t : null);
-    var fresh = !!(ob && retestFresh && pumpedPct <= 0.8);
-    var earlyOb = !!(ob && near && retestFresh && price >= ob.low && pumpedPct <= 0.8);
-    if (earlyOb) fresh = true;
+    /* OB-early fix (1 Jan 2027, TWT proof): the old rule only alerted
+       AFTER price reacted back above the zone top — the green candle
+       had already pumped. Permanent rule: warn while price is
+       APPROACHING the zone (within 1% above zone top, quality zone
+       that price already left), and confirm INSIDE the zone. Never
+       confirm after a pump above +0.8%. */
+    var inZone = !!(ob && price >= ob.low * 0.995 && price <= ob.high);
+    var approaching = !!(ob && left && ob.displacement && price > ob.high && price <= ob.high * 1.01);
+    var notPumped = !!(ob && price >= ob.low * 0.995 && price <= ob.high * 1.008);
+    var earlyOb = !!(ob && left && (inZone || approaching || (near && retestFresh && price >= ob.low)) && pumpedPct <= 1.0);
+    var fresh = !!(earlyOb || (ob && retestFresh && pumpedPct <= 0.8));
+    var setupAt = (inZone || approaching) ? (candleT(last15) || now) : (retestAt || (ob ? ob.t : null));
     var staleOb = "";
-    if (ob && pumpedPct > 0.8) staleOb = "Already pumped +" + pumpedPct.toFixed(2) + "% above zone top — old setup, watching only";
-    else if (ob && !retestFresh) staleOb = "Retest is old (" + (retestAt ? fmtAgeMs(now - retestAt) : "none yet") + ") — watching only, not a new BUY";
+    if (ob && !fresh && pumpedPct > 0.8) staleOb = "Already pumped +" + pumpedPct.toFixed(2) + "% above zone top — old setup, watching only";
+    else if (ob && !fresh && !retestFresh) staleOb = "Retest is old (" + (retestAt ? fmtAgeMs(now - retestAt) : "none yet") + ") — watching only, not a new BUY";
+    var obNote = inZone ? " · Price INSIDE zone now — early entry area" :
+      (approaching ? " · Price approaching zone — BUY forming, prepare early" : "");
     return { side: "BUY", setupAt: setupAt, fresh: fresh, early: earlyOb, staleReason: staleOb,
       zone: ob ? { low: ob.low, high: ob.high } : null, invalidation: ob ? ob.low : null,
       summary: ob ? "Zone " + fmtPrice(ob.low) + " – " + fmtPrice(ob.high) +
-        ", invalidation " + fmtPrice(ob.low) + (staleOb ? " · " + staleOb : "") : "No valid zone found", checks: [
+        ", invalidation " + fmtPrice(ob.low) + obNote + (staleOb ? " · " + staleOb : "") : "No valid zone found", checks: [
       chk("Valid 1H order block", !!ob, ob ? "Zone " + fmtPrice(ob.low) + " – " + fmtPrice(ob.high) +
         ", formed " + fmtSetup(ob.t, fresh, now) + ", invalidation (zone low) " + fmtPrice(ob.low) +
         ", move after +" + ob.movePct.toFixed(1) + "%" : "No displacement zone in last 60 1H candles"),
@@ -331,8 +347,8 @@ function evalMethod(id, d) {
         ", invalidation " + fmtPrice(ob.low) : "No zone"),
       chk("Fresh 15M retest (within 90m)", retestFresh, retestAt ? "Retest " + fmtSetup(retestAt, retestFresh, now) :
         "No retest of the zone yet"),
-      chk("Live price above zone, not already pumped", notPumped, ob ? "Live price " + fmtPrice(price) +
-        " vs zone top " + fmtPrice(ob.high) + " (" + pct(price, ob.high) + "); over +0.80% is too late" : "No zone")
+      chk("Live price in/above zone, not already pumped", notPumped, ob ? "Live price " + fmtPrice(price) +
+        " vs zone top " + fmtPrice(ob.high) + " (" + pct(price, ob.high) + "); inside zone is early, over +0.80% is too late" : "No zone")
     ]};
   }
   if (id === "rsi-recovery") {
