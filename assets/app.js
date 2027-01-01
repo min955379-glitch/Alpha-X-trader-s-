@@ -533,7 +533,7 @@ var state = {
   universe: new Set(), tickers: new Map(), candles: new Map(),
   results: {}, signals: [], seenConfirmed: new Set(), stageSince: new Map(),
   lastCheck: 0, lastData: 0, bootstrapTs: 0, lastBootstrapFetch: 0, bootstrapEtag: "", wsOn: false, booted: false, initialScanDone: false,
-  heatZone: "all", heatScope: "all", scanScope: "all", coinScope: "all", heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage", methodLimit: 30,
+  heatZone: "all", heatScope: "all", scanScope: "all", coinScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage", methodLimit: 30,
   alertsOn: false, popupsOn: true, moreBannerShown: false, moreBannerDone: false, moreBannerUntil: Date.now() + 45000, moreQueued: 0, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false,
   chartStreams: [], chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
   book: { sym: "", bid: 0, ask: 0, ts: 0 }, aggAt: new Map(), aggSeq: new Map(), lastAgg: 0,
@@ -1277,13 +1277,15 @@ function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
     state.seenConfirmed.add(key);
     state.signals.unshift({ sym: sym, side: "BUY", method: m.name, methodId: m.id, time: now, price: price,
       setupAt: r ? r.setupAt : null, fresh: r ? r.fresh : null });
-    if (state.initialScanDone && (!prevStage || firstFresh)) {
+    /* prevStage present = real stage transition; first observation
+       notifies only when firstFresh (formed on the live candle). */
+    if (state.initialScanDone && (prevStage || firstFresh)) {
       notifySignal(sym, "BUY", m.name, price, "confirmed", r ? r.setupAt : null, r ? r.fresh : null);
     }
   }
   if (stage !== "confirmed") state.seenConfirmed.delete(key);
   if (stage === "ready" && state.initialScanDone && prevStage !== "ready" && prevStage !== "confirmed" &&
-      (!prevStage || firstFresh)) {
+      (prevStage || firstFresh)) {
     var last = state.earlyAlertAt.get(key) || 0;
     state.earlyAlertTimes = state.earlyAlertTimes.filter(function (t) { return now - t < 600000; });
     if (now - last >= 900000 && state.earlyAlertTimes.length < 4) {
@@ -1963,7 +1965,7 @@ function viewOverview() {
   var zone = ZONES.filter(function (z) { return z.id === state.heatZone; })[0] || ZONES[0];
   var zoneCount = function (z) { return z.id === "all" ? heat.length : heat.filter(function (h) { return z.test(h.rsi); }).length; };
   var filtered = heat.filter(function (h) { return zone.test(h.rsi); });
-  var shown = filtered.slice(0, 10); /* Overview shows a maximum of 10 coins */
+  var shown = state.heatShowAll ? filtered : filtered.slice(0, 10); /* 10 by default, Show all restores full list */
   var tiles = shown.map(function (h) {
     var z = h.rsi < 20 ? "z0" : h.rsi < 30 ? "z1" : h.rsi < 40 ? "z2" : h.rsi < 50 ? "z3" : h.rsi < 60 ? "z4" : h.rsi < 70 ? "z5" : "z6";
     var arrow = h.prev !== null && h.rsi > h.prev ? "▲" : h.prev !== null && h.rsi < h.prev ? "▼" : "■";
@@ -2005,7 +2007,8 @@ function viewOverview() {
     scopeButtons("heat", state.heatScope, heatAll.length, halalCount()) +
     (heat.length ? "<div class='zone-bar' role='group' aria-label='RSI zones'>" + zoneBar + "</div>" : "") +
     "<div class='chips'>" + zoneChips + "</div>" +
-    (tiles ? "<div class='heat'>" + tiles + "</div>"
+    (tiles ? "<div class='heat'>" + tiles + "</div>" +
+      (filtered.length > shown.length ? "<button type='button' class='show-all' id='heat-show-all'>Show all " + filtered.length + " coins</button>" : "")
       : "<div class='empty'>Loading market data\u2026</div>") + "</section>" +
     "<div class='section-head'><h2>Scanner zones</h2><a class='muted' href='#scanners'>All scanners</a></div>" +
     "<div class='grid zone-grid'>" + METHODS.slice(0, 4).map(zoneCard).join("") + "</div>" +
@@ -2873,14 +2876,16 @@ function bindView(r) {
     });
   });
   document.querySelectorAll("[data-heat-scope]").forEach(function (b) {
-    b.addEventListener("click", function () { setCoinScope(b.getAttribute("data-heat-scope")); render(true); });
+    b.addEventListener("click", function () { setCoinScope(b.getAttribute("data-heat-scope")); state.heatShowAll = false; render(true); });
   });
   document.querySelectorAll("[data-scan-scope]").forEach(function (b) {
     b.addEventListener("click", function () { setCoinScope(b.getAttribute("data-scan-scope")); state.methodLimit = 30; render(true); });
   });
   document.querySelectorAll("[data-zone]").forEach(function (b) {
-    b.addEventListener("click", function () { state.heatZone = b.getAttribute("data-zone"); render(true); });
+    b.addEventListener("click", function () { state.heatZone = b.getAttribute("data-zone"); state.heatShowAll = false; render(true); });
   });
+  var showAll = document.getElementById("heat-show-all");
+  if (showAll) showAll.addEventListener("click", function () { state.heatShowAll = true; render(true); });
   document.querySelectorAll("[data-tab]").forEach(function (b) {
     b.addEventListener("click", function () { state.methodTab = b.getAttribute("data-tab"); state.methodLimit = 30; render(true); });
   });

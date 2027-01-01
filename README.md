@@ -210,20 +210,21 @@ environment variables only — never browser code, never the repository:
 - `BINANCE_API_KEY` — Binance spot API key, **"Enable Reading" only**
   (no trading, no withdrawal permission needed).
 - `BINANCE_API_SECRET` — matching secret.
-- `BINANCE_API_ACCESS_TOKEN` — high-entropy token for `x-binance-token`
-  auth, or use the existing owner-portal session cookie
-  (`OWNER_PORTAL_SESSION_SECRET` / `OWNER_PORTAL_PASS_HASH`).
+- `OWNER_PORTAL_SESSION_SECRET` — strong random 256-bit session signing
+  secret, required by both the owner portal and this bridge; no backup
+  value exists in code.
 
-Set these in Vercel → Project Settings → Environment Variables, scoped to
-Production (and Preview if wanted), then redeploy. The bridge only calls
-`https://api.binance.com/api/v3/*` (spot), HMAC-SHA256 signs private
-requests server-side, and all query parameters/paths are allowlisted.
-Actions: `account`, `openOrders`, `order`, `myTrades`,
-`exchangeInfo`, `ticker24hr`, `klines`, `POST listenKey` (spot user
-data stream). Responses are `no-store, private`, rate-limited, and
-never expose the key, secret or signature. Public market data and all
-signals stay on the fast public REST/WebSocket feed — a key does not
-make public prices any fresher. Nothing on the public website changes.
+Set all three in Vercel → Project Settings → Environment Variables for
+Production and Preview. Only the logged-in owner (valid
+`alpha_owner_session` cookie) can call `/api/binance-spot`; token headers
+are not accepted. The bridge is **read-only GET** to
+`https://api.binance.com/api/v3/*` (spot): `account`, `openOrders`,
+`order`, `myTrades`, `exchangeInfo`, `ticker24hr`, `klines`. No buy,
+sell, withdraw, or POST actions exist. HMAC-SHA256 signing happens
+server-side, paths/parameters are allowlisted, and responses are
+`no-store, private`, rate-limited and never expose the key, secret or
+signature. Public market data and signals stay on the fast public
+REST/WebSocket feed. Nothing on the public website changes.
 
 ## Deploy
 

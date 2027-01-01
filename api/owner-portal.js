@@ -8,7 +8,9 @@ var crypto = require("crypto");
 var PORTAL_PATH = "/saad-owner-portal-8k4m";
 var USER_HASH = process.env.OWNER_PORTAL_USER_HASH || "293c852454a774c54ad5f9af56d0968f80b4524abdc39f46a0db2204495c1194";
 var PASS_HASH = process.env.OWNER_PORTAL_PASS_HASH || "d31720a1b818bf80b159c34c2c3f573d540a6d504d6b28208de30ecc0ffdd883";
-var SESSION_KEY = process.env.OWNER_PORTAL_SESSION_SECRET || ("alpha-x-owner-v1:" + PASS_HASH + ":eccd644185aefb89ba19dac5391e140b863017fbd9162359bf5705943e583400");
+/* No fallback secret in code: OWNER_PORTAL_SESSION_SECRET must be set in
+   server environment variables (Vercel, Production + Preview). */
+var SESSION_KEY = process.env.OWNER_PORTAL_SESSION_SECRET || "";
 var COOKIE = "alpha_owner_session";
 var MAX_AGE = 12 * 3600;
 var attempts = new Map();
@@ -26,7 +28,7 @@ function makeSession() {
   return exp + "." + sign(exp);
 }
 function validSession(value) {
-  if (!value) return false;
+  if (!value || !SESSION_KEY) return false;
   var dot = String(value).lastIndexOf(".");
   if (dot < 1) return false;
   var exp = Number(String(value).slice(0, dot));
@@ -1736,6 +1738,7 @@ module.exports = async function handler(req, res) {
     await new Promise(function (r) { setTimeout(r, 600); });
     return send(res, 401, loginPage("Wrong username or password."));
   }
+  if (!SESSION_KEY) return send(res, 503, loginPage("Owner session secret is not configured on the server."));
   attempts.delete(ip);
   res.setHeader("Set-Cookie", sessionCookie(makeSession(), MAX_AGE));
   res.setHeader("Location", PORTAL_PATH);
