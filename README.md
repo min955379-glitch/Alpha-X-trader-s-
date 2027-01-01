@@ -95,7 +95,7 @@ Guide. It is not claimed to be the reference site's secret formula.
 - Binance public API only, no API key (a key does not speed the public
   feed, and a secret in a website would be stolen): one cached
   `/api/bootstrap` request (Vercel CDN, 15s + short stale window,
-  ETag/304) returns all tickers, heatmap RSI for all coins, and candles for deep-scan coins (top 180 by volume + all halal).
+  ETag/304) returns all tickers, heatmap RSI for all coins, and candles for deep-scan coins (top 180 by volume + all halal + top 50 absolute movers).
   The big payload refetches only every 30 minutes while streams are
   healthy (5 minutes if streams die, never in a hidden tab); then
   one Binance SPOT public WebSocket (no key; futures/private

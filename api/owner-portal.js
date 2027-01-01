@@ -93,7 +93,7 @@ function loginPage(error) {
   return html.replace("{{ERROR}}", error || "");
 }
 function adminPage() {
-  return ADMIN_HTML.replace('<script src="assets/admin.js?v=20261231-chart6"></script>',
+  return ADMIN_HTML.replace('<script src="assets/admin.js?v=20270101-fresh1"></script>',
     "<script>\n" + ADMIN_JS + "\n</script>");
 }
 /* ---- Supabase backend (service role, server only) ---- */
@@ -348,7 +348,7 @@ var ADMIN_HTML = String.raw`
 <meta name="theme-color" content="#0b0f17">
 <title>Alpha-X-trader-s- — Admin Portal</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23161d2e'/%3E%3Cpath d='M18 44 L32 18 L46 44 M24 34 H40' stroke='%231fd1a3' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="assets/styles.css?v=20261231-chart6">
+<link rel="stylesheet" href="assets/styles.css?v=20270101-fresh1">
 </head>
 <body class="admin-body">
 <div class="admin-layout">
@@ -625,8 +625,8 @@ var ADMIN_HTML = String.raw`
   </div>
 </div>
 <div id="admin-toast" class="admin-toast" role="status" aria-live="polite" hidden></div>
-<script src="assets/config.js?v=20261231-chart6"></script>
-<script src="assets/admin.js?v=20261231-chart6"></script>
+<script src="assets/config.js?v=20270101-fresh1"></script>
+<script src="assets/admin.js?v=20270101-fresh1"></script>
 </body>
 </html>
 `;

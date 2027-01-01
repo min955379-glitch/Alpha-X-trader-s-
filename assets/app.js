@@ -108,10 +108,30 @@ function findOrderBlock(candles) {
   for (var i = candles.length - 4; i >= Math.max(1, candles.length - 60); i--) {
     var c = candles[i];
     if (c.c >= c.o) continue;
-    var move = 0;
-    for (var j = i + 1; j < Math.min(candles.length, i + 6); j++) move = Math.max(move, candles[j].h / c.c - 1);
+    var move = 0, dispPct = 0, dispBody = 0;
+    for (var j = i + 1; j < Math.min(candles.length, i + 6); j++) {
+      move = Math.max(move, candles[j].h / c.c - 1);
+      if (j <= i + 3 && candles[j].c > candles[j].o) {
+        dispPct = Math.max(dispPct, candles[j].c / candles[j].o - 1);
+        var rng = candles[j].h - candles[j].l;
+        if (rng > 0) dispBody = Math.max(dispBody, (candles[j].c - candles[j].o) / rng);
+      }
+    }
     var invalidated = candles.slice(i + 1).some(function (x) { return x.c < c.l; });
-    if (move > 0.03 && !invalidated) return { i: i, low: c.l, high: c.h, movePct: move * 100 };
+    if (move > 0.03 && !invalidated) {
+      /* Strict quality (client/Gemini): displacement + FVG + BOS. */
+      var fvg = false;
+      for (var k = i + 2; k < Math.min(candles.length, i + 7); k++)
+        if (candles[k].l > candles[k - 2].h) { fvg = true; break; }
+      var priorHigh = 0;
+      for (var q = Math.max(0, i - 10); q < i; q++) priorHigh = Math.max(priorHigh, candles[q].h);
+      var bos = false;
+      for (var b = i + 1; b < Math.min(candles.length, i + 6); b++)
+        if (candles[b].c > priorHigh && candles[b].c > c.h) { bos = true; break; }
+      return { i: i, low: c.l, high: c.h, movePct: move * 100, t: c.t || null,
+        dispPct: dispPct * 100, dispBody: dispBody, displacement: dispPct >= 0.012 && dispBody >= 0.55,
+        fvg: fvg, bos: bos, priorHigh: priorHigh, invalidation: c.l };
+    }
   }
   return null;
 }
@@ -188,6 +208,33 @@ function stageOf(checks) {
   if (ok >= Math.ceil(n / 2)) return "watching";
   return "none";
 }
+/* Late-signal fix (1 Jan 2027): every result carries the real setup
+   (formation/trigger candle) time. A stale setup can never be a new
+   confirmed/ready BUY: it is capped at watching and never notified.
+   An early-forming setup (live candle, no close wait) can lift
+   watching to ready so the client is warned before confirmation. */
+function candleT(c) { return c && c.t ? c.t : null; }
+function fmtAgeMs(ms) {
+  if (ms === null || ms === undefined || !isFinite(ms)) return "—";
+  var sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 60) return sec + "s ago";
+  if (sec < 3600) return Math.floor(sec / 60) + "m ago";
+  if (sec < 172800) return Math.floor(sec / 3600) + "h " + Math.floor((sec % 3600) / 60) + "m ago";
+  return Math.floor(sec / 86400) + "d " + Math.floor((sec % 86400) / 3600) + "h ago";
+}
+function fmtSetup(ts, fresh, now) {
+  if (!ts) return "Setup time —";
+  var d = new Date(ts + 5 * 3600000); /* PKT = UTC+5, no DST */
+  var hh = String(d.getUTCHours()).padStart(2, "0"), mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return "Setup " + hh + ":" + mm + " PKT \u00b7 " + fmtAgeMs((now || Date.now()) - ts) +
+    " \u00b7 " + (fresh ? "Fresh" : "Old");
+}
+function stageOfResult(r) {
+  var st = stageOf(r.checks);
+  if (r.fresh === false && (st === "confirmed" || st === "ready")) return "watching";
+  if (st === "watching" && r.early && r.fresh) return "ready";
+  return st;
+}
 
 /* ---------- the 8 methods (Guide section 5) ---------- */
 var METHODS = [
@@ -203,10 +250,15 @@ var METHODS = [
 function evalMethod(id, d) {
   var c1h = d.candles["1h"] || [], r1 = rsiOf(c1h), price = d.price;
   var last1 = c1h[c1h.length - 1] || {};
+  var now = d.now || Date.now();
+  var lastT = candleT(last1);
+  var liveFresh = lastT !== null && now - lastT <= 2 * 3600000;
   if (id === "v1") {
     var upD = uptrend(d.candles["1d"]), upH = uptrend(c1h), r30 = rsiOf(d.candles["30m"]), v1 = v1State(c1h);
     var cross = r1.now !== null && ((r1.prev !== null && r1.prev < 55 && r1.now >= 55) || (r1.now >= 50 && r1.now <= 55));
-    return { side: "BUY", summary: "1H RSI " + fix1(r1.now) + ", 30m RSI " + fix1(r30.now), checks: [
+    return { side: "BUY", setupAt: lastT, fresh: liveFresh,
+      staleReason: liveFresh ? "" : "Old candle data — watching only, not a new BUY",
+      summary: "1H RSI " + fix1(r1.now) + ", 30m RSI " + fix1(r30.now), checks: [
       chk("1D uptrend", upD.ok, upD.detail),
       chk("1H uptrend", upH.ok, upH.detail),
       chk("1H RSI crossing 55, or between 50 and 55", cross, "1H RSI now " + fix1(r1.now) + ", before " + fix1(r1.prev)),
@@ -218,14 +270,47 @@ function evalMethod(id, d) {
     var ob = findOrderBlock(c1h), c15 = d.candles["15m"] || [], last15 = c15[c15.length - 1] || {};
     var a = atr(c1h);
     var left = ob && c1h.slice(ob.i + 1).some(function (c) { return c.h > ob.high * 1.01; });
-    var near = ob && Math.abs(price / ob.high - 1) < Math.max(0.02, a / price * 1.5);
-    var retest = ob && c15.slice(-12).some(function (c) { return c.l <= ob.high * 1.01 && c.l >= ob.low * 0.98; });
-    return { side: "BUY", summary: ob ? "Zone " + fmtPrice(ob.low) + " – " + fmtPrice(ob.high) : "No valid zone found", checks: [
-      chk("Valid 1H order block", !!ob, ob ? "Zone " + fmtPrice(ob.low) + " – " + fmtPrice(ob.high) + ", move after +" + ob.movePct.toFixed(1) + "%" : "No displacement zone in last 60 1H candles"),
+    var near = ob && Math.abs(price / ob.high - 1) < Math.max(0.02, a / price * 1.5) && price >= ob.low * 0.99;
+    /* Latest retest candle (live forming 15M included: no close wait). */
+    var retestC = null;
+    if (ob) for (var ri = c15.length - 1; ri >= 0; ri--) {
+      var rc = c15[ri];
+      if (rc.t && ob.t && rc.t <= ob.t) break;
+      if (rc.l <= ob.high * 1.01 && rc.l >= ob.low * 0.98) { retestC = rc; break; }
+    }
+    if (ob && !retestC) for (var rj = c1h.length - 1; rj > ob.i; rj--) {
+      if (c1h[rj].l <= ob.high * 1.01 && c1h[rj].l >= ob.low * 0.98) { retestC = c1h[rj]; break; }
+    }
+    var retestAt = candleT(retestC);
+    var retestFresh = retestAt !== null && now - retestAt <= 90 * 60000;
+    var pumpedPct = ob ? (price / ob.high - 1) * 100 : 0;
+    var notPumped = ob && price > ob.high && price <= ob.high * 1.008;
+    var setupAt = retestAt || (ob ? ob.t : null);
+    var fresh = !!(ob && retestFresh && pumpedPct <= 0.8);
+    var earlyOb = !!(ob && near && retestFresh && price >= ob.low && pumpedPct <= 0.8);
+    if (earlyOb) fresh = true;
+    var staleOb = "";
+    if (ob && pumpedPct > 0.8) staleOb = "Already pumped +" + pumpedPct.toFixed(2) + "% above zone top — old setup, watching only";
+    else if (ob && !retestFresh) staleOb = "Retest is old (" + (retestAt ? fmtAgeMs(now - retestAt) : "none yet") + ") — watching only, not a new BUY";
+    return { side: "BUY", setupAt: setupAt, fresh: fresh, early: earlyOb, staleReason: staleOb,
+      zone: ob ? { low: ob.low, high: ob.high } : null, invalidation: ob ? ob.low : null,
+      summary: ob ? "Zone " + fmtPrice(ob.low) + " – " + fmtPrice(ob.high) +
+        ", invalidation " + fmtPrice(ob.low) + (staleOb ? " · " + staleOb : "") : "No valid zone found", checks: [
+      chk("Valid 1H order block", !!ob, ob ? "Zone " + fmtPrice(ob.low) + " – " + fmtPrice(ob.high) +
+        ", formed " + fmtSetup(ob.t, fresh, now) + ", invalidation (zone low) " + fmtPrice(ob.low) +
+        ", move after +" + ob.movePct.toFixed(1) + "%" : "No displacement zone in last 60 1H candles"),
+      chk("Strict displacement", ob && ob.displacement, ob ? "Strong body +" + ob.dispPct.toFixed(2) +
+        "% (body " + Math.round(ob.dispBody * 100) + "% of range)" : "No zone"),
+      chk("FVG after order block", ob && ob.fvg, ob ? (ob.fvg ? "Bullish fair value gap after the zone" : "No FVG after the zone") : "No zone"),
+      chk("Structure break (BOS)", ob && ob.bos, ob ? "Prior swing high " + fmtPrice(ob.priorHigh) +
+        (ob.bos ? " broken by displacement close" : " not broken yet") : "No zone"),
       chk("Price left the zone", left, ob ? "Price " + fmtPrice(price) + " vs zone top " + fmtPrice(ob.high) : "No zone"),
-      chk("Price back near the zone", near, ob ? "Distance to zone top " + pct(price, ob.high) : "No zone"),
-      chk("15M retest", retest, "Last 12 x 15M candles checked against the zone"),
-      chk("15M live price above zone", ob && last15.c > ob.high, "15M live price " + fmtPrice(last15.c) + (ob ? " vs zone top " + fmtPrice(ob.high) : ""))
+      chk("Price back near the zone (live)", near, ob ? "Distance to zone top " + pct(price, ob.high) +
+        ", invalidation " + fmtPrice(ob.low) : "No zone"),
+      chk("Fresh 15M retest (within 90m)", retestFresh, retestAt ? "Retest " + fmtSetup(retestAt, retestFresh, now) :
+        "No retest of the zone yet"),
+      chk("Live price above zone, not already pumped", notPumped, ob ? "Live price " + fmtPrice(price) +
+        " vs zone top " + fmtPrice(ob.high) + " (" + pct(price, ob.high) + "); over +0.80% is too late" : "No zone")
     ]};
   }
   if (id === "rsi-recovery") {
@@ -239,13 +324,35 @@ function evalMethod(id, d) {
     var fade = sellingFading(c1h);
     var rev4 = c4.length > 2 && c4[c4.length - 1].c > c4[c4.length - 2].c && r4.now !== null && r4.prev !== null && r4.now > r4.prev;
     var conf1 = last1.c > last1.o && r1.now !== null && r1.prev !== null && r1.now > r1.prev;
-    return { side: "BUY", summary: "RSI " + fix1(r1.min) + " → " + fix1(r1.now), checks: [
+    var strong1 = conf1 && (last1.c - last1.o) > (last1.h - last1.l) * 0.4 && r1.now >= 33;
+    /* Real cross candle: last 1H RSI cross up through 30. */
+    var crossAt = null;
+    if (r1.series) for (var ci = r1.series.length - 1; ci > 0; ci--) {
+      if (r1.series[ci] !== null && r1.series[ci - 1] !== null && r1.series[ci - 1] <= 30 && r1.series[ci] > 30) {
+        crossAt = candleT(c1h[ci]); break;
+      }
+    }
+    var crossFresh = crossAt !== null && now - crossAt <= 2 * 3600000;
+    var earlyRsi = r1.now !== null && r1.prev !== null && r1.now >= 28 && r1.now <= 32 && r1.now > r1.prev &&
+      r1.min !== null && r1.min <= 30;
+    var setupR = earlyRsi && !crossFresh ? lastT : (crossAt || lastT);
+    var freshR = crossFresh || earlyRsi;
+    var staleR = "";
+    if (!freshR && crossAt) staleR = "RSI crossed 30 " + fmtAgeMs(now - crossAt) + " — old recovery, watching only";
+    else if (!freshR) staleR = "No fresh RSI cross above 30 yet — watching only";
+    return { side: "BUY", setupAt: setupR, fresh: freshR, early: earlyRsi, staleReason: staleR,
+      summary: "RSI " + fix1(r1.min) + " → " + fix1(r1.now) + (staleR ? " · " + staleR : ""), checks: [
       chk("Prior downtrend", fell >= 5, "Fell " + fell.toFixed(1) + "% from recent high"),
       chk("RSI dipped to 30 or lower", r1.min !== null && r1.min <= 30, "Lowest recent 1H RSI " + fix1(r1.min)),
-      chk("RSI recovering above 30", r1.now !== null && r1.now > 30, "1H RSI now " + fix1(r1.now)),
+      chk("RSI fresh cross above 30 (within 2h)", r1.now !== null && r1.now > 30 && crossFresh,
+        crossAt ? "Cross " + fmtSetup(crossAt, crossFresh, now) + ", RSI now " + fix1(r1.now) :
+        "No cross above 30 found, RSI now " + fix1(r1.now)),
       chk("Selling pressure fading", fade.ok, fade.detail),
       chk("Not already pumped", bounce < 15, "Bounce from low +" + bounce.toFixed(1) + "%"),
-      chk("4H trend reversal", rev4, "4H RSI " + fix1(r4.prev) + " → " + fix1(r4.now)),
+      chk("4H reversal OR strong 1H confirmation", rev4 || strong1,
+        rev4 ? "4H reversal: 4H RSI " + fix1(r4.prev) + " → " + fix1(r4.now) :
+        strong1 ? "Strong 1H confirmation satisfies this tick (4H still lagging: RSI " + fix1(r4.prev) + " → " + fix1(r4.now) + ")" :
+        "Neither yet: 4H RSI " + fix1(r4.prev) + " → " + fix1(r4.now) + ", 1H not strong yet"),
       chk("1H bullish confirmation", conf1, "Last 1H candle " + (last1.c > last1.o ? "green" : "red") + ", RSI rising: " + (r1.now > r1.prev ? "yes" : "no"))
     ]};
   }
@@ -253,7 +360,9 @@ function evalMethod(id, d) {
     var sup = supportInfo(c1h, price), r4b = rsiOf(d.candles["4h"]);
     var fade2 = sellingFading(c1h), buyVol = buyingRising(c1h);
     var bull = last1.c > last1.o && (last1.c - last1.o) > (last1.h - last1.l) * 0.4;
-    return { side: "BUY", summary: "1H RSI " + fix1(r1.now) + (sup ? ", support " + fmtPrice(sup.price) : ""), checks: [
+    return { side: "BUY", setupAt: lastT, fresh: liveFresh,
+      staleReason: liveFresh ? "" : "Old candle data — watching only, not a new BUY",
+      summary: "1H RSI " + fix1(r1.now) + (sup ? ", support " + fmtPrice(sup.price) : ""), checks: [
       chk("1H RSI 20–35", r1.now !== null && r1.now >= 20 && r1.now <= 35, "1H RSI now " + fix1(r1.now)),
       chk("RSI moving up", r1.now !== null && r1.prev !== null && r1.now > r1.prev, fix1(r1.prev) + " → " + fix1(r1.now)),
       chk("Near a strong support", sup && sup.distPct < 3 && sup.reactions >= 2, sup ? "Support " + fmtPrice(sup.price) + ", " + sup.reactions + " reactions, " + sup.distPct.toFixed(2) + "% away" : "No clear support below price"),
@@ -267,33 +376,81 @@ function evalMethod(id, d) {
     ]};
   }
   if (id === "hidden") {
-    var back = c1h[Math.max(0, c1h.length - 13)] || last1;
-    var rBack = r1.series ? r1.series[Math.max(0, r1.series.length - 13)] : null;
-    var priceDown = price < back.c, rsiUp = r1.now !== null && rBack !== null && r1.now > rBack;
-    var buyChecks = [
-      chk("Hidden bullish: RSI up, price down", rsiUp && priceDown, "Price 12h " + pct(price, back.c) + ", RSI " + fix1(rBack) + " → " + fix1(r1.now)),
-      chk("RSI 30–40 (real)", r1.now !== null && r1.now >= 30 && r1.now <= 40, "1H RSI now " + fix1(r1.now)),
-      chk("RSI turning up", r1.now !== null && r1.prev !== null && r1.now > r1.prev, fix1(r1.prev) + " → " + fix1(r1.now))
-    ];
-    /* SPOT only: a bearish hidden divergence is "no buy", never a
-       futures-style short signal. Spot = buy first, exit after profit. */
-    return { side: "BUY", summary: "RSI " + fix1(rBack) + " → " + fix1(r1.now) + ", price " + (priceDown ? "down" : "up"), checks: buyChecks };
+    /* Proper swing divergence, early: confirmed swing lows (2-candle
+       look, not 3) plus the live forming low as second pivot, so the
+       signal is not hours late waiting for pivot confirmation. */
+    var lowsH = swingLows(c1h, 2).map(function (s) {
+      return { i: s.i, price: s.price, rsi: r1.series ? r1.series[s.i] : null, forming: false };
+    });
+    var formI = -1, formLow = Infinity;
+    for (var fi = Math.max(0, c1h.length - 3); fi < c1h.length; fi++)
+      if (c1h[fi].l < formLow) { formLow = c1h[fi].l; formI = fi; }
+    if (formI >= 0 && !lowsH.some(function (s) { return s.i === formI; }))
+      lowsH.push({ i: formI, price: formLow, rsi: r1.series ? r1.series[formI] : null, forming: true });
+    lowsH.sort(function (x, y) { return x.i - y.i; });
+    /* Best pair: latest second pivot that really diverges (a live
+       forming low must not hide a real pivot from a few hours ago). */
+    var second = null, prior = null, div = false;
+    for (var si2 = lowsH.length - 1; si2 >= 1 && !div; si2--) {
+      var cand = lowsH[si2], candPrior = null;
+      for (var pi = si2 - 1; pi >= 0; pi--) {
+        if (cand.i - lowsH[pi].i >= 4 && cand.i - lowsH[pi].i <= 72) { candPrior = lowsH[pi]; break; }
+      }
+      if (!candPrior) continue;
+      if (!second) { second = cand; prior = candPrior; }
+      if (cand.rsi !== null && candPrior.rsi !== null &&
+          cand.price <= candPrior.price * 1.002 && cand.rsi > candPrior.rsi + 1) {
+        second = cand; prior = candPrior; div = true;
+      }
+    }
+    if (!second && lowsH.length) second = lowsH[lowsH.length - 1];
+    var setupH = second ? candleT(c1h[second.i]) : lastT;
+    var pivotFresh = setupH !== null && now - setupH <= 6 * 3600000;
+    var rsiPrev2 = r1.series && r1.series.length > 2 ? r1.series[r1.series.length - 3] : null;
+    var turning = r1.now !== null && ((r1.prev !== null && r1.now > r1.prev) ||
+      (rsiPrev2 !== null && r1.now > rsiPrev2));
+    var earlyH = !!(div && pivotFresh && (second.forming || (r1.now !== null && r1.now >= 25 && r1.now <= 48)));
+    var staleH = "";
+    if (div && !pivotFresh) staleH = "Divergence pivot is old (" + fmtAgeMs(now - setupH) + ") — watching only, not a new BUY";
+    else if (!div) staleH = "No fresh hidden bullish divergence yet";
+    return { side: "BUY", setupAt: setupH, fresh: !!(div && pivotFresh), early: earlyH, staleReason: staleH,
+      summary: second && prior ? "Price low " + fmtPrice(prior.price) + " → " + fmtPrice(second.price) +
+        ", RSI low " + fix1(prior.rsi) + " → " + fix1(second.rsi) + (staleH && div ? " · " + staleH : "") :
+        "RSI " + fix1(r1.now) + ", no swing pair yet", checks: [
+      chk("Hidden bullish divergence (price lower/equal low, RSI higher low)", div,
+        second && prior ? "Price " + fmtPrice(prior.price) + " → " + fmtPrice(second.price) +
+          ", RSI " + fix1(prior.rsi) + " → " + fix1(second.rsi) + (second.forming ? " (live forming low)" : "") :
+          "Not enough swing lows yet"),
+      chk("RSI 28–45 (real)", r1.now !== null && r1.now >= 28 && r1.now <= 45, "1H RSI now " + fix1(r1.now)),
+      chk("RSI turning up (live candle)", turning, "Live RSI " + fix1(r1.now) + ", before " + fix1(r1.prev) +
+        ", 2 candles ago " + fix1(rsiPrev2)),
+      chk("Fresh second pivot (within 6h)", pivotFresh, setupH ? "Pivot " + fmtSetup(setupH, pivotFresh, now) : "No pivot yet")
+    ]};
   }
   if (id === "fvg") {
     var fvg = findFVG(c1h), highs2 = swingHighs(c1h).filter(function (s) { return !fvg || s.price < fvg.low; });
     var res = highs2.length ? highs2[highs2.length - 1].price : null;
     var obLow = findOrderBlock(c1h);
-    var touched = res !== null && c1h.slice(-12).some(function (c) { return c.l <= res * 1.01; });
-    return { side: "BUY", summary: fvg ? "FVG " + fmtPrice(fvg.low) + " – " + fmtPrice(fvg.high) : "No bullish FVG found", checks: [
+    var touchC = null;
+    if (res !== null) for (var ti = c1h.length - 1; ti >= Math.max(0, c1h.length - 12); ti--)
+      if (c1h[ti].l <= res * 1.01) { touchC = c1h[ti]; break; }
+    var setupF = candleT(touchC) || (fvg ? candleT(c1h[fvg.i]) : lastT);
+    var freshF = setupF !== null && now - setupF <= 12 * 3600000;
+    return { side: "BUY", setupAt: setupF, fresh: freshF,
+      zone: fvg ? { low: fvg.low, high: fvg.high } : null, invalidation: obLow ? obLow.low : null,
+      staleReason: freshF ? "" : "Old FVG setup — watching only, not a new BUY",
+      summary: fvg ? "FVG " + fmtPrice(fvg.low) + " – " + fmtPrice(fvg.high) : "No bullish FVG found", checks: [
       chk("Bullish FVG on 1H", !!fvg, fvg ? "Gap " + fmtPrice(fvg.low) + " – " + fmtPrice(fvg.high) : "No unfilled 3-candle gap in last 18 1H candles"),
       chk("Resistance below the FVG", res !== null, res !== null ? "Resistance " + fmtPrice(res) : "No swing resistance below gap"),
       chk("Liquidation level (OB low) holds", obLow && price > obLow.low, obLow ? "OB low " + fmtPrice(obLow.low) + ", price " + fmtPrice(price) : "No order block low found"),
-      chk("Price touched the resistance", touched, res !== null ? "Recent 1H lows checked vs " + fmtPrice(res) : "No resistance")
+      chk("Price touched the resistance", !!touchC, res !== null ? "Recent 1H lows checked vs " + fmtPrice(res) : "No resistance")
     ]};
   }
   if (id === "gainers") {
     var histDays = (d.candles["1d"] || []).length;
-    return { side: "BUY", summary: "#" + (d.rank || "—") + " gainer, " + fmtPct(d.change) + " today", checks: [
+    return { side: "BUY", setupAt: lastT, fresh: liveFresh,
+      staleReason: liveFresh ? "" : "Old candle data — watching only, not a new BUY",
+      summary: "#" + (d.rank || "—") + " gainer, " + fmtPct(d.change) + " today", checks: [
       chk("Top 7 Binance gainer", d.rank && d.rank <= 7, "#" + (d.rank || "—") + " on the gainers list"),
       chk("Pump 10–40%", d.change >= 10 && d.change <= 40, fmtPct(d.change) + " in 24h"),
       chk("Strong 24h volume", d.quoteVol >= 1000000, "24h volume $" + fmtVol(d.quoteVol)),
@@ -307,19 +464,27 @@ function evalMethod(id, d) {
     var lowsI = swingLows(c1h), highsI = swingHighs(c1h);
     var priorLow = lowsI.length ? lowsI[lowsI.length - 1].price : null;
     var priorHigh = highsI.length ? highsI[highsI.length - 1].price : null;
-    var sweep = priorLow !== null && c1h.slice(-6).some(function (c) { return c.l < priorLow && c.c > priorLow; });
+    var sweepC = null;
+    if (priorLow !== null) for (var si = c1h.length - 1; si >= Math.max(0, c1h.length - 6); si--)
+      if (c1h[si].l < priorLow && c1h[si].c > priorLow) { sweepC = c1h[si]; break; }
+    var sweep = !!sweepC;
     var bos = priorHigh !== null && price > priorHigh;
     var fvgI = findFVG(c1h), obI = findOrderBlock(c1h);
     var up4 = uptrend(d.candles["4h"]);
-    return { side: "BUY", summary: "Sweep " + (sweep ? "yes" : "no") + ", BOS " + (bos ? "yes" : "no") + ", 1H RSI " + fix1(r1.now), checks: [
+    var setupI = candleT(sweepC) || lastT;
+    var freshI = setupI !== null && now - setupI <= 6 * 3600000;
+    return { side: "BUY", setupAt: setupI, fresh: freshI,
+      zone: obI ? { low: obI.low, high: obI.high } : null, invalidation: obI ? obI.low : null,
+      staleReason: freshI ? "" : "Old ICT setup — watching only, not a new BUY",
+      summary: "Sweep " + (sweep ? "yes" : "no") + ", BOS " + (bos ? "yes" : "no") + ", 1H RSI " + fix1(r1.now), checks: [
       chk("Liquidity sweep below prior low, live price back above", sweep, priorLow !== null ? "Prior swing low " + fmtPrice(priorLow) : "No swing low yet"),
       chk("Structure break (live price above prior swing high)", bos, priorHigh !== null ? "Prior swing high " + fmtPrice(priorHigh) + ", price " + fmtPrice(price) : "No swing high yet"),
       chk("Bullish FVG on 1H", !!fvgI, fvgI ? "Gap " + fmtPrice(fvgI.low) + " – " + fmtPrice(fvgI.high) : "No unfilled gap in last 18 1H candles"),
-      chk("Order block zone holds", obI && price > obI.low, obI ? "Zone " + fmtPrice(obI.low) + " – " + fmtPrice(obI.high) : "No zone found"),
+      chk("Order block zone holds", obI && price > obI.low, obI ? "Zone " + fmtPrice(obI.low) + " – " + fmtPrice(obI.high) + ", invalidation " + fmtPrice(obI.low) : "No zone found"),
       chk("4H trend up and 15M live candle green", up4.ok && last15i.c > last15i.o, up4.detail + "; 15M candle " + (last15i.c > last15i.o ? "green" : "red"))
     ]};
   }
-  return { side: "BUY", summary: "", checks: [] };
+  return { side: "BUY", summary: "", checks: [], setupAt: lastT, fresh: liveFresh };
 }
 function fix1(v) { return v === null || v === undefined || !isFinite(v) ? "—" : Number(v).toFixed(1); }
 function riskCalc(capital, riskPct, entry, invalidation) {
@@ -990,6 +1155,10 @@ function refreshRanks() {
     .forEach(function (e, i) { gainRank[e[0]] = i + 1; });
   var set = new Set(ranked.slice(0, 180));
   ranked.forEach(function (sym) { if (HALAL_SET[base(sym)]) set.add(sym); });
+  /* Late-signal fix: low-volume movers (FF-type) get deep candles too:
+     top 50 by absolute 24h change, same rule as /api/bootstrap. */
+  entries.slice().sort(function (a, b) { return Math.abs(b[1].change || 0) - Math.abs(a[1].change || 0); })
+    .slice(0, 50).forEach(function (e) { set.add(e[0]); });
   rankCache = { at: now, ranked: ranked, gainRank: gainRank,
     deep: ranked.filter(function (sym) { return set.has(sym); }) };
   return rankCache;
@@ -1050,10 +1219,14 @@ function halalCount() { var n = 0; state.universe.forEach(function (s) { if (HAL
    the bell never floods. Early is labelled not-confirmed. */
 function maybeSignal(m, sym, r, stage, prevStage, price, now) {
   var key = m.id + "|" + sym;
+  /* Stale setup: never a new BUY notification, never in signals list.
+     Initial scan also never notifies (initialScanDone guard below). */
+  if (r && r.fresh === false) { state.seenConfirmed.delete(key); return; }
   if (stage === "confirmed" && !state.seenConfirmed.has(key)) {
     state.seenConfirmed.add(key);
-    state.signals.unshift({ sym: sym, side: "BUY", method: m.name, methodId: m.id, time: now, price: price });
-    if (state.initialScanDone) notifySignal(sym, "BUY", m.name, price, "confirmed");
+    state.signals.unshift({ sym: sym, side: "BUY", method: m.name, methodId: m.id, time: now, price: price,
+      setupAt: r ? r.setupAt : null, fresh: r ? r.fresh : null });
+    if (state.initialScanDone) notifySignal(sym, "BUY", m.name, price, "confirmed", r ? r.setupAt : null);
   }
   if (stage !== "confirmed") state.seenConfirmed.delete(key);
   if (stage === "ready" && state.initialScanDone && prevStage !== "ready" && prevStage !== "confirmed") {
@@ -1062,14 +1235,14 @@ function maybeSignal(m, sym, r, stage, prevStage, price, now) {
     if (now - last >= 900000 && state.earlyAlertTimes.length < 4) {
       state.earlyAlertAt.set(key, now);
       state.earlyAlertTimes.push(now);
-      notifySignal(sym, "BUY", m.name, price, "early");
+      notifySignal(sym, "BUY", m.name, price, "early", r ? r.setupAt : null);
     }
   }
 }
 function runScan() {
   if (!state.tickers.size) return;
   var ranked = rankedSymbols();
-  var deep = deepSymbols(); /* top 180 by volume + every halal-screened coin */
+  var deep = deepSymbols(); /* top 180 by volume + halal + top 50 movers */
   state.deepCount = deep.filter(function (s) { return state.candles.has(s + "|1h"); }).length;
   var gainRank = gainRankNow();
   var now = Date.now();
@@ -1080,17 +1253,19 @@ function runScan() {
       if (m.id !== "gainers" && !state.candles.has(sym + "|1h")) return;
       var d = coinData(sym, gainRank[sym], state.universe.size);
       var r = evalMethod(m.id, d);
-      var stage = stageOf(r.checks);
+      var stage = stageOfResult(r);
       if (stage === "none") return;
       var key = m.id + "|" + sym;
       var prevStage = state.stageSince.has(key) ? state.stageSince.get(key).stage : "";
       if (!state.stageSince.has(key) || state.stageSince.get(key).stage !== stage) state.stageSince.set(key, { stage: stage, since: now });
       rows.push({ sym: sym, side: "BUY", stage: stage, checks: r.checks, summary: r.summary,
+        setupAt: r.setupAt, fresh: r.fresh, staleReason: r.staleReason || "", zone: r.zone || null,
+        invalidation: r.invalidation || null, early: !!r.early,
         ok: r.checks.filter(function (c) { return c.ok; }).length, total: r.checks.length,
         price: d.price, change: d.change, quoteVol: d.quoteVol, since: state.stageSince.get(key).since });
       maybeSignal(m, sym, r, stage, prevStage, d.price, now);
     });
-    rows.sort(function (a, b) { return b.ok - a.ok || b.quoteVol - a.quoteVol; });
+    rows.sort(function (a, b) { return b.ok - a.ok || (b.fresh ? 1 : 0) - (a.fresh ? 1 : 0) || b.quoteVol - a.quoteVol; });
     state.results[m.id] = rows;
   });
   state.signals = state.signals.slice(0, 40);
@@ -1111,17 +1286,19 @@ function runScanDirty() {
       if (m.id !== "gainers" && !state.candles.has(sym + "|1h")) return;
       var d = coinData(sym, gainRank[sym], state.universe.size);
       var r = evalMethod(m.id, d);
-      var stage = stageOf(r.checks);
+      var stage = stageOfResult(r);
       var key = m.id + "|" + sym;
       if (stage === "none") { state.seenConfirmed.delete(key); state.stageSince.delete(key); return; }
       var prevStage = state.stageSince.has(key) ? state.stageSince.get(key).stage : "";
       if (!state.stageSince.has(key) || state.stageSince.get(key).stage !== stage) state.stageSince.set(key, { stage: stage, since: now });
       rows.push({ sym: sym, side: "BUY", stage: stage, checks: r.checks, summary: r.summary,
+        setupAt: r.setupAt, fresh: r.fresh, staleReason: r.staleReason || "", zone: r.zone || null,
+        invalidation: r.invalidation || null, early: !!r.early,
         ok: r.checks.filter(function (c) { return c.ok; }).length, total: r.checks.length,
         price: d.price, change: d.change, quoteVol: d.quoteVol, since: state.stageSince.get(key).since });
       maybeSignal(m, sym, r, stage, prevStage, d.price, now);
     });
-    rows.sort(function (a, b) { return b.ok - a.ok || b.quoteVol - a.quoteVol; });
+    rows.sort(function (a, b) { return b.ok - a.ok || (b.fresh ? 1 : 0) - (a.fresh ? 1 : 0) || b.quoteVol - a.quoteVol; });
     state.results[m.id] = rows;
   });
   state.signals = state.signals.slice(0, 40);
@@ -1130,6 +1307,20 @@ function runScanDirty() {
   state.resultsVer = (state.resultsVer || 0) + 1;
   paintLive();
   if (!state.lastDirtyRender || now - state.lastDirtyRender > 2000) { state.lastDirtyRender = now; render(false); }
+}
+/* 1-second safety recheck of ready/confirmed candidates only (cheap:
+   usually a few dozen coins). Live ticks already recheck in ~75ms and
+   a full scan runs every 5s, so no setup waits for a candle close. */
+function recheckCandidates() {
+  if (!state.started || !state.results.v1) return;
+  var seen = {};
+  METHODS.forEach(function (m) {
+    (state.results[m.id] || []).forEach(function (r) {
+      if (r.stage === "ready" || r.stage === "confirmed") seen[r.sym] = 1;
+    });
+  });
+  Object.keys(seen).forEach(function (sym) { state.dirty.add(sym); });
+  if (state.dirty.size) runScanDirty();
 }
 var TF_STEP = { "1m": 60000, "15m": 900000, "30m": 1800000, "1h": 3600000, "4h": 14400000, "1d": 86400000 };
 function applyBootstrap(p, fromSnapshot) {
@@ -1291,7 +1482,8 @@ function renderToastStack() {
       "' role='alert' data-toast-id='" + t.id + "'>" +
       "<div class='signal-toast-main'><b>" + title + "</b>" +
       "<span class='signal-toast-meta'>" + esc(t.method) + " \u00b7 " + fmtPrice(t.price) +
-      " \u00b7 <span data-toast-ago='" + t.id + "'>" + ago(t.time) + "</span></span></div>" +
+      " \u00b7 <span data-toast-ago='" + t.id + "'>" + ago(t.time) + "</span>" +
+      (t.setupAt ? " \u00b7 " + esc(fmtSetup(t.setupAt, t.fresh !== false)) : "") + "</span></div>" +
       "<div class='signal-toast-actions'><a class='btn btn-primary' href='#coin/" + esc(t.sym) +
       "' data-toast-open='" + t.id + "'>" + (deskToast ? "Open" : "Open " + esc(base(t.sym))) + "</a>" +
       "<button type='button' class='signal-toast-close' data-toast-close='" + t.id +
@@ -1472,7 +1664,8 @@ function renderNotifPanel() {
     return "<div class='notif-item" + (early ? " early" : "") + (n.read ? "" : " unread") +
       "' data-notif-id='" + n.id + "'><b>" + esc(base(n.sym)) + (early ? " BUY forming \u2014 EARLY (not confirmed)" : " BUY") + best + "</b>" +
       "<span class='signal-toast-meta'>" + esc(n.method) + " \u00b7 " + fmtPrice(n.price) +
-      " \u00b7 <span data-notif-ago='" + n.id + "'>" + ago(n.time) + "</span></span>" +
+      " \u00b7 <span data-notif-ago='" + n.id + "'>" + ago(n.time) + "</span>" +
+      (n.setupAt ? " \u00b7 " + esc(fmtSetup(n.setupAt, n.fresh !== false)) : "") + "</span>" +
       "<div class='notif-item-actions'><a class='btn btn-primary' href='#coin/" + esc(n.sym) +
       "' data-notif-open='" + n.id + "'>Open " + esc(base(n.sym)) + "</a></div></div>";
   }).join("");
@@ -1513,7 +1706,7 @@ function clearNotifications() {
   renderNotifPanel();
   renderBell();
 }
-function notifySignal(sym, side, method, price, kind) {
+function notifySignal(sym, side, method, price, kind, setupAt) {
   if (side !== "BUY") return; /* spot only: no short signals, ever */
   if (!notifAllowed(sym)) return; /* halal toggle: non-halal suppressed */
   kind = kind === "early" ? "early" : "confirmed";
@@ -1525,7 +1718,7 @@ function notifySignal(sym, side, method, price, kind) {
   if (!dupe) {
     if (state.popupsOn) {
     var toast = { id: ++state.toastSeq, key: key, sym: sym, side: "BUY", kind: kind, method: method,
-      price: price, time: now, remaining: toastTtl(), paused: false, timer: null, armedAt: now };
+      price: price, time: now, setupAt: setupAt || null, fresh: true, remaining: toastTtl(), paused: false, timer: null, armedAt: now };
     if (toastLimit() === 1) {
       /* single slot: newest replaces previous popup */
       if (state.signalToasts.length && moreBannerAllowed()) state.moreQueued++;
@@ -1547,7 +1740,7 @@ function notifySignal(sym, side, method, price, kind) {
     var _row = _m ? (state.results[_m.id] || []).filter(function (r) { return r.sym === sym; })[0] : null;
     var _t = state.tickers.get(sym), _h = state.heatRsi.get(sym);
     state.notifications.unshift({ id: ++state.notifSeq, key: key, sym: sym, side: "BUY", kind: kind,
-      method: method, price: price, time: now, read: state.notifPanelOpen,
+      method: method, price: price, time: now, setupAt: setupAt || null, fresh: true, read: state.notifPanelOpen,
       ok: _row ? _row.ok : null, total: _row ? _row.total : null,
       quoteVol: _row ? _row.quoteVol : (_t ? _t.quoteVol : null),
       rsi: _h ? _h.rsi : null });
@@ -1640,14 +1833,17 @@ function coinRow(row, methodId) {
   return "<article class='coin-row'><button class='coin-head' type='button' aria-expanded='false' data-expand data-sym='" + row.sym + "'>" +
     "<span class='coin-ico'>" + esc(base(row.sym).slice(0, 4)) + "</span>" +
     "<span class='coin-main'><b>" + esc(base(row.sym)) + "<span class='coin-pair'>/USDT</span></b>" +
-    "<span>" + esc(row.summary) + "</span></span>" +
+    "<span>" + esc(row.summary) + "</span>" +
+    "<span class='setup-meta'>" + esc(fmtSetup(row.setupAt, row.fresh)) +
+    (row.invalidation ? " \u00b7 Invalidation " + esc(fmtPrice(row.invalidation)) : "") + "</span></span>" +
     "<span class='coin-nums'><b>" + fmtPrice(row.price) + "</b><span class='" + (row.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(row.change) + "</span></span>" +
     "<span class='coin-stage'><span class='stage-lab " + labCls + "'>● " + lab + "</span><span class='stage-ago'>" + ago(row.since) + "</span></span>" +
     "<span class='coin-bars'>" + bars(row) + "<span class='bars-frac'>" + row.ok + "/" + row.total + "</span></span>" +
     "<span class='coin-chev' aria-hidden='true'>›</span>" +
     "</button><div class='checklist' hidden><div class='check-grid'>" + checks + "</div>" +
     "<div class='check-foot'><a class='btn btn-outline' href='#coin/" + row.sym + (methodId ? "?method=" + methodId : "") + "'>Open chart and details</a>" +
-    "<span class='muted small'>In this stage since " + ago(row.since) + ". 24h volume $" + fmtVol(row.quoteVol) + ".</span></div></div></article>";
+    "<span class='muted small'>In this stage since " + ago(row.since) + ". " + esc(fmtSetup(row.setupAt, row.fresh)) +
+    (row.staleReason ? ". " + esc(row.staleReason) : "") + ". 24h volume $" + fmtVol(row.quoteVol) + ".</span></div></div></article>";
 }
 function methodCard(m) {
   var c = counts(m.id, state.scanScope);
@@ -1728,7 +1924,8 @@ function viewOverview() {
     var cur = (state.tickers.get(sg.sym) || {}).price || sg.price;
     return "<tr><td data-label='Coin'><a href='#coin/" + sg.sym + "'><b>" + esc(base(sg.sym)) + "/USDT</b></a></td>" +
       "<td data-label='Side'><span class='badge badge-buy'>BUY</span></td>" +
-      "<td data-label='Method'>" + esc(sg.method) + "</td><td data-label='When'>" + ago(sg.time) + "</td><td data-label='Signal price' class='num'>" + fmtPrice(sg.price) + "</td>" +
+      "<td data-label='Method'>" + esc(sg.method) + "</td><td data-label='When'>" + ago(sg.time) +
+      (sg.setupAt ? "<br><span class='muted small'>" + esc(fmtSetup(sg.setupAt, sg.fresh !== false)) + "</span>" : "") + "</td><td data-label='Signal price' class='num'>" + fmtPrice(sg.price) + "</td>" +
       "<td data-label='Since' class='num " + (cur >= sg.price ? "pos" : "neg") + "'>" + pct(cur, sg.price) + "</td></tr>";
   }).join("");
   return "<section class='hero'><div class='hero-text'>" +
@@ -1763,7 +1960,7 @@ function viewScanners() {
   return "<h1 class='page-title'>Scanners</h1><p class='lead'>Spot BUY scanners only. Each scanner checks coins live on the forming candle as Binance streams update \u2014 no waiting for candle close. Coins that pass every rule are confirmed BUY; coins one tick away show as BUY forming, so you can prepare early.</p>" +
     scopeButtons("scan", state.scanScope, state.universe.size, halalCount()) +
     "<div class='grid scanners-grid'>" + METHODS.map(methodCard).join("") + "</div>" +
-    "<p class='muted small' style='margin-top:14px'>Checked " + ago(state.lastCheck) + " · " + state.universe.size + " Binance USDT coins tracked · " + halalCount() + " halal-screened · deep checklist on " + state.deepCount + " coins (top 180 by volume + all halal). Screening research, not a fatwa.</p>";
+    "<p class='muted small' style='margin-top:14px'>Checked " + ago(state.lastCheck) + " · " + state.universe.size + " Binance USDT coins tracked · " + halalCount() + " halal-screened · deep checklist on " + state.deepCount + " coins (top 180 by volume + all halal + top 50 movers). Screening research, not a fatwa.</p>";
 }
 function viewMethod(id) {
   var m = METHODS.filter(function (x) { return x.id === id; })[0];
@@ -1826,7 +2023,7 @@ function viewPulse() {
     "<section class='panel'><h2>Monitoring — ready coins</h2><p class='muted small'>One checklist tick missing. A confirmed signal can come any time.</p>" +
     (monitoring.length ? "<div class='rows'>" + monitoring.slice(0, 20).map(function (x) {
         return "<div class='coin-row'><div class='coin-head'><span class='coin-ico'>" + esc(base(x.row.sym).slice(0, 4)) + "</span>" +
-          "<span class='coin-main'><b><a href='#method/" + x.method.id + "'>" + esc(base(x.row.sym)) + "/USDT</a> <span class='badge badge-early'>BUY FORMING</span></b><span>" + esc(x.method.name) + " \u00b7 " + esc(x.row.summary) + "</span></span>" +
+          "<span class='coin-main'><b><a href='#method/" + x.method.id + "'>" + esc(base(x.row.sym)) + "/USDT</a> <span class='badge badge-early'>BUY FORMING</span></b><span>" + esc(x.method.name) + " \u00b7 " + esc(x.row.summary) + "</span><span class='setup-meta'>" + esc(fmtSetup(x.row.setupAt, x.row.fresh)) + "</span></span>" +
           "<span class='pill pill-red'>Monitoring</span></div></div>";
       }).join("") + "</div>"
       : "<div class='empty'>No ready coins right now.</div>") + "</section>";
@@ -1932,14 +2129,18 @@ function viewCoin(sym, methodId) {
     if (!row) {
       var d = coinData(sym, null, state.universe.size);
       var res = evalMethod(m.id, d);
-      row = { sym: sym, side: res.side, stage: stageOf(res.checks), checks: res.checks, summary: res.summary,
+      row = { sym: sym, side: res.side, stage: stageOfResult(res), checks: res.checks, summary: res.summary,
+        setupAt: res.setupAt, fresh: res.fresh, staleReason: res.staleReason || "", zone: res.zone || null,
+        invalidation: res.invalidation || null, early: !!res.early,
         ok: res.checks.filter(function (c) { return c.ok; }).length, total: res.checks.length,
         price: t.price, change: t.change, quoteVol: t.quoteVol, since: Date.now() };
     }
     return "<h3 style='margin-top:14px'>" + esc(m.name) + " <span class='muted small'>(" + esc(m.tf) + ") \u2014 " + stageLabel(row) + "</span></h3>" + coinRow(row, m.id);
   }).join("");
   var history = state.signals.filter(function (s) { return s.sym === sym; }).map(function (s) {
-    return "<tr><td>" + esc(s.method) + "</td><td><span class='badge badge-buy'>BUY</span></td><td>" + ago(s.time) + "</td><td class='num'>" + fmtPrice(s.price) + "</td></tr>";
+    return "<tr><td>" + esc(s.method) + "</td><td><span class='badge badge-buy'>BUY</span></td><td>" + ago(s.time) +
+      (s.setupAt ? "<br><span class='muted small'>" + esc(fmtSetup(s.setupAt, s.fresh !== false)) + "</span>" : "") +
+      "</td><td class='num'>" + fmtPrice(s.price) + "</td></tr>";
   }).join("");
   return "<p><a href='#scanners' class='muted'>← Scanners</a></p>" +
     "<h1>" + esc(base(sym)) + "/USDT</h1>" +
@@ -2843,6 +3044,7 @@ function boot() {
     connectWs2();
     runScan();
     setInterval(runScan, 5000); /* safety full recheck; live streams recheck within ~75ms */
+    setInterval(recheckCandidates, 1000); /* 1s recheck: ready/confirmed candidates only */
     setInterval(paintLive, 1000);
     setInterval(function () {
       updateChartCountdown();
@@ -2878,7 +3080,7 @@ function boot() {
       startLive();
     });
   }
-  window.__alphaLive = { onKlineEvent: onKlineEvent, scheduleScan: scheduleScan, runScanDirty: runScanDirty, maybeSignal: maybeSignal,
+  window.__alphaLive = { onKlineEvent: onKlineEvent, scheduleScan: scheduleScan, runScanDirty: runScanDirty, runScan: runScan, recheckCandidates: recheckCandidates, maybeSignal: maybeSignal,
     streamPlan: function () { var m = klineStreams(["15m"]);
       return { main: m, second: [], agg: [], mainCount: 1 + m.length, secondCount: 0,
         endpoints: WS_ENDPOINTS.slice(), endpointIdx: wsEndpointIdx, proactiveMs: WS_PROACTIVE_MS }; },
@@ -2924,6 +3126,6 @@ if (typeof document !== "undefined") {
   else boot();
 }
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS, WS_ENDPOINTS: WS_ENDPOINTS, WS_PROACTIVE_MS: WS_PROACTIVE_MS, wsBackoffMs: wsBackoffMs, REST_BASES: REST_BASES, waLink: waLink, waOwnerMsg: waOwnerMsg, waDevMsg: waDevMsg };
+  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, stageOfResult: stageOfResult, fmtSetup: fmtSetup, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS, WS_ENDPOINTS: WS_ENDPOINTS, WS_PROACTIVE_MS: WS_PROACTIVE_MS, wsBackoffMs: wsBackoffMs, REST_BASES: REST_BASES, waLink: waLink, waOwnerMsg: waOwnerMsg, waDevMsg: waDevMsg };
 }
 })();
