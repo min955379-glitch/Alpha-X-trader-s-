@@ -156,8 +156,9 @@ function findFVG(candles) {
    It must never be shown as a BUY / BUY FORMING in any method.
    Mirror of the bullish finders: last up candle before a strong
    down displacement, not invalidated by a close above its high. */
-function findBearishOB(candles) {
-  if (!candles || candles.length < 20) return null;
+function findBearishOBs(candles) {
+  var zones = [];
+  if (!candles || candles.length < 20) return zones;
   for (var i = candles.length - 3; i >= Math.max(1, candles.length - 60); i--) {
     var c = candles[i];
     if (c.c <= c.o) continue;
@@ -185,14 +186,18 @@ function findBearishOB(candles) {
          normal resistance and must not kill every BUY signal. */
       var quality = dispPct >= 0.012 && dispBody >= 0.5 && fvg && bos;
       if (!quality) continue;
-      return { i: i, low: c.l, high: c.h, movePct: move * 100, t: c.t || null,
-        dispPct: dispPct * 100, fvg: fvg, bos: bos, bearish: true };
+      /* ALL strict sell zones, not only newest (sellguard2): an older
+         zone just above price must not hide behind a newer farther one. */
+      zones.push({ i: i, low: c.l, high: c.h, movePct: move * 100, t: c.t || null,
+        dispPct: dispPct * 100, fvg: fvg, bos: bos, bearish: true });
     }
   }
-  return null;
+  return zones;
 }
-function findBearishFVG(candles) {
-  if (!candles || candles.length < 3) return null;
+function findBearishOB(candles) { var z = findBearishOBs(candles); return z.length ? z[0] : null; }
+function findBearishFVGs(candles) {
+  var zones = [];
+  if (!candles || candles.length < 3) return zones;
   for (var i = candles.length - 1; i >= Math.max(2, candles.length - 40); i--) {
     var a = candles[i - 2], c = candles[i], mid = candles[i - 1];
     /* Strict: real displacement candle and a gap of at least 0.3%,
@@ -201,11 +206,12 @@ function findBearishFVG(candles) {
     var disp = mid.c < mid.o && (1 - mid.c / mid.o) >= 0.012 && midRng > 0 && (mid.o - mid.c) / midRng >= 0.5;
     if (disp && c.h < a.l && c.h <= a.l * 0.997) {
       var filled = candles.slice(i + 1).some(function (x) { return x.c > a.l; });
-      if (!filled) return { i: i, low: c.h, high: a.l, bearish: true };
+      if (!filled) zones.push({ i: i, low: c.h, high: a.l, bearish: true });
     }
   }
-  return null;
+  return zones;
 }
+function findBearishFVG(candles) { var z = findBearishFVGs(candles); return z.length ? z[0] : null; }
 /* Nearest sell boundary just above price (within 1.5%, or price
    already inside it), checking 1H and 4H. Returns null when the
    way up is clear, so normal BUY setups are untouched. */
@@ -215,13 +221,13 @@ function sellSideAbove(d) {
   var best = null;
   ["1h", "4h"].forEach(function (tf) {
     var candles = (d.candles && d.candles[tf]) || [];
-    [["sell order block", findBearishOB(candles)], ["sell FVG", findBearishFVG(candles)]].forEach(function (pair) {
-      var z = pair[1];
-      if (!z) return;
-      var inside = price >= z.low * 0.995 && price <= z.high;
+    [["sell order block", findBearishOBs(candles)], ["sell FVG", findBearishFVGs(candles)]].forEach(function (pair) {
+     pair[1].forEach(function (z) {
+      var inside = price >= z.low && price <= z.high;
       var distPct = (z.low / price - 1) * 100;
       if ((inside || (distPct > 0 && distPct <= 1.5)) && (!best || distPct < best.distPct))
         best = { kind: pair[0], tf: tf.toUpperCase(), low: z.low, high: z.high, distPct: Math.max(0, distPct), inside: inside };
+     });
     });
   });
   return best;
@@ -300,8 +306,8 @@ function memoIndKey(fn, keyOf) {
 }
 findOrderBlock = memoInd(findOrderBlock);
 findFVG = memoInd(findFVG);
-findBearishOB = memoInd(findBearishOB);
-findBearishFVG = memoInd(findBearishFVG);
+findBearishOBs = memoInd(findBearishOBs);
+findBearishFVGs = memoInd(findBearishFVGs);
 swingLows = memoIndKey(swingLows, function (look) { return look || 3; });
 swingHighs = memoIndKey(swingHighs, function (look) { return look || 3; });
 function chk(label, ok, detail) { return { label: label, ok: !!ok, detail: detail || "" }; }
@@ -368,14 +374,26 @@ function evalMethod(id, d) {
      block / sell FVG just above price caps the stage at watching.
      No BUY, no BUY FORMING, no notification into a sell boundary. */
   var sellBlock = sellSideAbove(d);
-  if (sellBlock && r.fresh) {
+  /* Broken bullish zone (sellguard2): price below the OB low /
+     invalidation is never BUY or BUY FORMING in OB, FVG or ICT —
+     one missing tick must not early-alert under a broken zone. */
+  var broken = !!(r.invalidation && d.price > 0 && d.price < r.invalidation);
+  if (sellBlock || broken) {
     r.fresh = false;
     r.early = false;
-    r.staleReason = "NO BUY — " + sellBlock.kind + " (" + sellBlock.tf + ") " +
+    r.staleReason = sellBlock ?
+      "NO BUY — " + sellBlock.kind + " (" + sellBlock.tf + ") " +
       (sellBlock.inside ? "zone price is inside" : "just above price") + " " +
       fmtPrice(sellBlock.low) + " – " + fmtPrice(sellBlock.high) +
-      " is a sell boundary in spot, watching only";
-    r.summary = (r.summary ? r.summary + " · " : "") + r.staleReason;
+      " is a sell boundary in spot, watching only" :
+      "NO BUY — price below zone low " + fmtPrice(r.invalidation) +
+      ", zone broken, watching only";
+    /* NO BUY first, always (fresh or stale); strip BUY-forming wording
+       so a blocked row never reads as a buy (sellguard2). */
+    var clean = String(r.summary || "")
+      .replace(/BUY forming/g, "watching").replace(/BUY FORMING/g, "watching")
+      .replace(/early entry area/g, "watching only").replace(/prepare early/g, "watching only");
+    r.summary = r.staleReason + (clean ? " · " + clean : "");
   }
   return r;
 }
@@ -416,10 +434,10 @@ function evalMethodRaw(id, d) {
     if (ob) for (var ri = c15.length - 1; ri >= 0; ri--) {
       var rc = c15[ri];
       if (rc.t && ob.t && rc.t <= ob.t) break;
-      if (rc.l <= ob.high * 1.002 && rc.c >= ob.low * 0.99) { retestC = rc; break; }
+      if (rc.l <= ob.high * 1.002 && rc.c >= ob.low) { retestC = rc; break; }
     }
     if (ob && !retestC) for (var rj = c1h.length - 1; rj > ob.i; rj--) {
-      if (c1h[rj].l <= ob.high * 1.002 && c1h[rj].c >= ob.low * 0.99) { retestC = c1h[rj]; break; }
+      if (c1h[rj].l <= ob.high * 1.002 && c1h[rj].c >= ob.low) { retestC = c1h[rj]; break; }
     }
     var retestAt = candleT(retestC);
     var retestFresh = retestAt !== null && now - retestAt <= 90 * 60000;
@@ -430,13 +448,13 @@ function evalMethodRaw(id, d) {
        APPROACHING the zone (within 1% above zone top, quality zone
        that price already left), and confirm INSIDE the zone. Never
        confirm after a pump above +0.8%. */
-    var inZone = !!(ob && price >= ob.low * 0.995 && price <= ob.high);
+    var inZone = !!(ob && price >= ob.low && price <= ob.high);
     var approaching = !!(ob && left && ob.displacement && price > ob.high && price <= ob.high * 1.01);
-    var notPumped = !!(ob && price >= ob.low * 0.995 && price <= ob.high * 1.008);
+    var notPumped = !!(ob && price >= ob.low && price <= ob.high * 1.008);
     var earlyOb = !!(ob && left && (inZone || approaching || (near && retestFresh && price >= ob.low)) && pumpedPct <= 1.0);
     /* Price closed below the zone low = zone broken (sell side),
        never a BUY under a broken bullish zone. */
-    var fresh = !!(liveFresh && ob && price >= ob.low * 0.995 && (earlyOb || (retestFresh && pumpedPct <= 0.8)));
+    var fresh = !!(liveFresh && ob && price >= ob.low && (earlyOb || (retestFresh && pumpedPct <= 0.8)));
     var setupAt = (inZone || approaching) ? (candleT(last15) || now) : (retestAt || (ob ? ob.t : null));
     var staleOb = "";
     if (ob && !fresh && pumpedPct > 0.8) staleOb = "Already pumped +" + pumpedPct.toFixed(2) + "% above zone top — old setup, watching only";
@@ -589,7 +607,7 @@ function evalMethodRaw(id, d) {
     var obLow = findOrderBlock(c1h);
     var touchC = null;
     if (res !== null && fvg) for (var ti = c1h.length - 1; ti > fvg.i; ti--)
-      if (c1h[ti].l <= fvg.high * 1.002 && c1h[ti].c >= fvg.low * 0.995) { touchC = c1h[ti]; break; }
+      if (c1h[ti].l <= fvg.high * 1.002 && c1h[ti].c >= fvg.low) { touchC = c1h[ti]; break; }
     var setupF = candleT(touchC) || (fvg ? candleT(c1h[fvg.i]) : lastT);
     /* Stricter FVG confirmed (retest2 B2, was 66-70 confirmed): the gap
        must be formed by a real displacement candle and price must react
@@ -597,12 +615,12 @@ function evalMethodRaw(id, d) {
     var midC = fvg ? c1h[fvg.i - 1] : null;
     var dispF = !!(midC && midC.c > midC.o && (midC.c - midC.o) >= (midC.h - midC.l) * 0.55 && midC.c >= midC.o * 1.002);
     var reactF = !!(touchC && touchC.c > touchC.o);
-    var nearGap = !!(fvg && price >= fvg.low * 0.995 && price <= fvg.high * 1.008);
+    var nearGap = !!(fvg && price >= fvg.low && price <= fvg.high * 1.008);
     var earlyF = !!(fvg && !touchC && price > fvg.high && price <= fvg.high * 1.01 && now - candleT(c1h[fvg.i]) <= 6 * 3600000);
     var freshF = !!(liveFresh && fvg && touchC && now - setupF <= 3600000 && now - candleT(c1h[fvg.i]) <= 12*3600000 && nearGap && price >= (fvg.low+fvg.high)/2) || (liveFresh && earlyF);
     return { side: "BUY", setupAt: setupF, fresh: freshF, early: earlyF,
       zone: fvg ? { low: fvg.low, high: fvg.high } : null, invalidation: obLow ? obLow.low : null,
-      staleReason: freshF ? "" : (fvg && price < fvg.low * 0.995 ?
+      staleReason: freshF ? "" : (fvg && price < fvg.low ?
         "NO BUY — FVG is above price, that gap is a sell boundary now, watching only" :
         "Old/pumped FVG — watching only, not a new BUY"),
       summary: fvg ? "FVG " + fmtPrice(fvg.low) + " – " + fmtPrice(fvg.high) : "No bullish FVG found", checks: [
@@ -1364,7 +1382,7 @@ function refreshRanks() {
   var gainRank = {};
   entries.slice().sort(function (a, b) { return (b[1].change || 0) - (a[1].change || 0); })
     .forEach(function (e, i) { gainRank[e[0]] = i + 1; });
-  var set = new Set(ranked.slice(0, 180));
+  var set = new Set(ranked.slice(0, 210));
   ranked.forEach(function (sym) { if (HALAL_SET[base(sym)]) set.add(sym); });
   /* Late-signal fix: low-volume movers (FF-type) get deep candles too:
      top 50 by absolute 24h change, same rule as /api/bootstrap. */
@@ -1494,7 +1512,7 @@ function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
 function runScan() {
   if (!state.tickers.size) return;
   var ranked = rankedSymbols();
-  var deep = deepSymbols(); /* top 180 by volume + halal + top 50 movers */
+  var deep = deepSymbols(); /* top 210 by volume + halal + top 50 movers */
   state.deepCount = deep.filter(function (s) { return state.candles.has(s + "|1h"); }).length;
   var gainRank = gainRankNow();
   var now = Date.now();
@@ -2243,7 +2261,7 @@ function viewScanners() {
   return "<h1 class='page-title'>Scanners</h1><p class='lead'>Spot BUY scanners only. Each scanner checks coins live on the forming candle as Binance streams update \u2014 no waiting for candle close. Coins that pass every rule are confirmed BUY; coins one tick away show as BUY forming, so you can prepare early.</p>" +
     scopeButtons("scan", state.scanScope, state.universe.size, halalCount()) +
     "<div class='grid scanners-grid'>" + METHODS.map(methodCard).join("") + "</div>" +
-    "<p class='muted small' style='margin-top:14px'>Checked " + ago(state.lastCheck) + " · " + state.universe.size + " Binance USDT coins tracked · " + halalCount() + " halal-screened · deep checklist on " + state.deepCount + " coins (top 180 by volume + all halal + top 50 movers). Screening research, not a fatwa.</p>";
+    "<p class='muted small' style='margin-top:14px'>Checked " + ago(state.lastCheck) + " · " + state.universe.size + " Binance USDT coins tracked · " + halalCount() + " halal-screened · deep checklist on " + state.deepCount + " coins (top 210 by volume + all halal + top 50 movers). Screening research, not a fatwa.</p>";
 }
 function viewMethod(id) {
   var m = METHODS.filter(function (x) { return x.id === id; })[0];
@@ -3430,6 +3448,6 @@ if (typeof document !== "undefined") {
   else boot();
 }
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, stageOfResult: stageOfResult, fmtSetup: fmtSetup, fmtSetupCandle: fmtSetupCandle, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, findBearishOB: findBearishOB, findBearishFVG: findBearishFVG, sellSideAbove: sellSideAbove, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS, WS_ENDPOINTS: WS_ENDPOINTS, WS_PROACTIVE_MS: WS_PROACTIVE_MS, wsBackoffMs: wsBackoffMs, REST_BASES: REST_BASES, waLink: waLink, waOwnerMsg: waOwnerMsg, waDevMsg: waDevMsg };
+  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, stageOfResult: stageOfResult, fmtSetup: fmtSetup, fmtSetupCandle: fmtSetupCandle, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, findBearishOB: findBearishOB, findBearishFVG: findBearishFVG, findBearishOBs: findBearishOBs, findBearishFVGs: findBearishFVGs, sellSideAbove: sellSideAbove, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS, WS_ENDPOINTS: WS_ENDPOINTS, WS_PROACTIVE_MS: WS_PROACTIVE_MS, wsBackoffMs: wsBackoffMs, REST_BASES: REST_BASES, waLink: waLink, waOwnerMsg: waOwnerMsg, waDevMsg: waDevMsg };
 }
 })();
