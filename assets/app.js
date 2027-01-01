@@ -2569,9 +2569,20 @@ function drawChart(sym) {
       ctx.beginPath(); ctx.moveTo(x, Math.max(0, y(c.h))); ctx.lineTo(x, Math.min(plotH, y(c.l))); ctx.stroke();
       ctx.lineWidth = 1;
       var top = y(Math.max(c.o, c.c)), bot = y(Math.min(c.o, c.c));
-      ctx.fillRect(Math.round(x - bw / 2), Math.round(top), Math.max(1, Math.round(bw)), Math.max(1.4, Math.round(bot) - Math.round(top)));
+      /* Flat/doji candles (low-liquidity coins like BAT 1M: Binance
+         itself returns O=H=L=C, zero volume) draw as a clear 2.5px
+         line, same as Binance/TradingView, not a broken dash. */
+      var flat = c.o === c.c && c.h === c.l;
+      ctx.fillRect(Math.round(x - bw / 2), Math.round(top) - (flat ? 1 : 0), Math.max(1, Math.round(bw)), Math.max(flat ? 2.5 : 1.4, Math.round(bot) - Math.round(top)));
     });
     ctx.restore();
+    /* Honest low-liquidity note: most visible candles flat on Binance */
+    var flatN = candles.filter(function (c) { return c.o === c.c && c.h === c.l; }).length;
+    if (candles.length > 20 && flatN / candles.length > 0.5) {
+      ctx.fillStyle = "rgba(255,180,84,.92)"; ctx.font = "600 11px system-ui";
+      ctx.fillText("Low liquidity \u00b7 flat candles (Binance data)", 8, plotH - 8);
+      ctx.font = "11px system-ui";
+    }
     /* RSI pane */
     if (chartView.rsi) {
       var rTop = plotH + volH;

@@ -134,9 +134,9 @@ module.exports = async function handler(req, res) {
   try {
     var payload = await getPayload();
     var etag = cache.etag || ('"' + payload.ts + "-" + payload.count + "-" + payload.deepCount + '"');
-    res.setHeader("Cache-Control", "public, s-maxage=5, stale-while-revalidate=30");
-    res.setHeader("Vercel-CDN-Cache-Control", "public, s-maxage=5, stale-while-revalidate=30");
-    res.setHeader("CDN-Cache-Control", "public, s-maxage=5, stale-while-revalidate=30");
+    res.setHeader("Cache-Control", "public, s-maxage=15, stale-while-revalidate=120");
+    res.setHeader("Vercel-CDN-Cache-Control", "public, s-maxage=15, stale-while-revalidate=120");
+    res.setHeader("CDN-Cache-Control", "public, s-maxage=15, stale-while-revalidate=120");
     res.setHeader("Vary", "Accept-Encoding");
     res.setHeader("ETag", etag);
     var inm = req.headers && req.headers["if-none-match"];
