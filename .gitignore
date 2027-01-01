@@ -5,6 +5,15 @@
 # large data/output directories from version control.
 # ============================================================
 
+# --- Local database backups (never commit) ---
+backups/
+*.dump
+
+# --- Secrets / environment (NEVER commit) ---
+.env
+.env.*
+!.env.example
+
 # --- Heavy data files (store in Google Drive, NOT here) ---
 *.csv
 *.tsv
