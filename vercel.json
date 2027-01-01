@@ -4,7 +4,8 @@
   "buildCommand": null,
   "outputDirectory": ".",
   "framework": null,
-  "functions": { "api/bootstrap.js": { "maxDuration": 60 }, "api/owner-portal.js": { "maxDuration": 15 } },
+  "regions": ["sgp1"],
+  "functions": { "api/bootstrap.js": { "maxDuration": 60 }, "api/owner-portal.js": { "maxDuration": 15 }, "api/binance-spot.js": { "maxDuration": 15 }, "api/health.js": { "maxDuration": 15 } },
   "headers": [
     { "source": "/(.*)", "headers": [
       { "key": "X-Content-Type-Options", "value": "nosniff" },

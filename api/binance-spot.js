@@ -7,6 +7,7 @@
 "use strict";
 var crypto = require("crypto");
 var SPOT_BASE = "https://api.binance.com";
+var PUBLIC_BASE = "https://data-api.binance.vision"; /* Binance official public data mirror */
 var KEY = String(process.env.BINANCE_API_KEY || "").trim();
 var SECRET = String(process.env.BINANCE_API_SECRET || "").trim();
 var SESSION_KEY = String(process.env.OWNER_PORTAL_SESSION_SECRET || "");
@@ -42,6 +43,16 @@ function sameOrigin(req) {
 function clientIp(req) {
   var fwd = (req.headers && req.headers["x-forwarded-for"]) || "";
   return String(fwd).split(",")[0].trim() || (req.socket && req.socket.remoteAddress) || "unknown";
+}
+/* Private structured log line: event, IP, action, status only.
+   Never logs cookies, API keys, secrets or signatures. */
+function logEvent(event, req, extra) {
+  try {
+    var rec = { ts: new Date().toISOString(), event: event, ip: clientIp(req),
+      region: process.env.VERCEL_REGION || "local" };
+    Object.keys(extra || {}).forEach(function (k) { rec[k] = extra[k]; });
+    console.log(JSON.stringify(rec));
+  } catch (e) {}
 }
 var hits = new Map();
 function rateOk(ip) {
@@ -102,9 +113,10 @@ function buildQuery(spec, q, signed) {
   }
   return parts.join("&");
 }
-async function spotFetch(path, qs) {
-  var url = SPOT_BASE + path + (qs ? "?" + qs : "");
-  var h = { Accept: "application/json", "X-MBX-APIKEY": KEY };
+async function spotFetch(path, qs, signed) {
+  var url = (signed ? SPOT_BASE : PUBLIC_BASE) + path + (qs ? "?" + qs : "");
+  var h = { Accept: "application/json" };
+  if (signed) h["X-MBX-APIKEY"] = KEY;
   var ctrl = new AbortController();
   var timer = setTimeout(function () { ctrl.abort(); }, 8000);
   try {
@@ -123,21 +135,25 @@ async function spotFetch(path, qs) {
   } finally { clearTimeout(timer); }
 }
 module.exports = async function handler(req, res) {
-  if (!validOwnerSession(req)) return send(res, 401, { ok: false, error: "Owner login required" });
-  if (!sameOrigin(req)) return send(res, 403, { ok: false, error: "Origin not allowed" });
-  if (!rateOk(clientIp(req))) return send(res, 429, { ok: false, error: "Rate limit exceeded" });
-  if (String(req.method || "GET").toUpperCase() !== "GET") return send(res, 405, { ok: false, error: "Read-only GET endpoints only" });
-  if (!KEY || !SECRET) return send(res, 503, { ok: false, error: "BINANCE_API_KEY and BINANCE_API_SECRET are not configured in server environment variables" });
+  if (!validOwnerSession(req)) { logEvent("binance_auth_denied", req, { status: 401 }); return send(res, 401, { ok: false, error: "Owner login required" }); }
+  if (!sameOrigin(req)) { logEvent("binance_origin_denied", req, { status: 403 }); return send(res, 403, { ok: false, error: "Origin not allowed" }); }
+  if (!rateOk(clientIp(req))) { logEvent("binance_ratelimited", req, { status: 429 }); return send(res, 429, { ok: false, error: "Rate limit exceeded" }); }
+  var method = String(req.method || "GET").toUpperCase();
+  if (method !== "GET") { logEvent("binance_method_denied", req, { status: 405 }); return send(res, 405, { ok: false, error: "Read-only GET endpoints only" }); }
+  if (!KEY || !SECRET) { logEvent("binance_keys_missing", req, { status: 503 }); return send(res, 503, { ok: false, error: "BINANCE_API_KEY and BINANCE_API_SECRET are not configured in server environment variables" }); }
   var q = req.query || {};
   var action = String(q.action || "");
   var spec = GET_ACTIONS[action];
-  if (!spec) return send(res, 400, { ok: false, error: "Unknown read-only spot action", actions: Object.keys(GET_ACTIONS) });
+  if (!spec) { logEvent("binance_action_invalid", req, { status: 400, action: action.slice(0, 40) }); return send(res, 400, { ok: false, error: "Unknown read-only spot action", actions: Object.keys(GET_ACTIONS) }); }
   try {
     var qs = buildQuery(spec, q, !!spec.signed);
     var serverTime = Date.now();
-    var data = await spotFetch(spec.path, qs);
+    var data = await spotFetch(spec.path, qs, !!spec.signed);
+    logEvent("binance_ok", req, { status: 200, action: action, signed: !!spec.signed });
     return send(res, 200, { ok: true, spot: true, readOnly: true, action: action, serverTime: serverTime, data: data });
   } catch (e) {
-    return send(res, e && e.binanceCode === 401 ? 401 : 502, { ok: false, spot: true, action: action, error: (e && e.message ? e.message : "Binance request failed").slice(0, 200) });
+    var code = e && e.binanceCode === 401 ? 401 : 502;
+    logEvent("binance_error", req, { status: code, action: action, binanceCode: e && e.binanceCode ? e.binanceCode : null });
+    return send(res, code, { ok: false, spot: true, action: action, error: (e && e.message ? e.message : "Binance request failed").slice(0, 200) });
   }
 };

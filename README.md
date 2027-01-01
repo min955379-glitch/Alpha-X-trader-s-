@@ -213,18 +213,37 @@ environment variables only — never browser code, never the repository:
 - `OWNER_PORTAL_SESSION_SECRET` — strong random 256-bit session signing
   secret, required by both the owner portal and this bridge; no backup
   value exists in code.
+- `OWNER_PORTAL_USER_HASH` / `OWNER_PORTAL_PASS_HASH` — SHA-256 hashes of
+  the existing owner username and password, moved out of code into Vercel
+  environment variables without changing the credentials.
 
-Set all three in Vercel → Project Settings → Environment Variables for
+Set all five in Vercel → Project Settings → Environment Variables for
 Production and Preview. Only the logged-in owner (valid
 `alpha_owner_session` cookie) can call `/api/binance-spot`; token headers
 are not accepted. The bridge is **read-only GET** to
-`https://api.binance.com/api/v3/*` (spot): `account`, `openOrders`,
-`order`, `myTrades`, `exchangeInfo`, `ticker24hr`, `klines`. No buy,
-sell, withdraw, or POST actions exist. HMAC-SHA256 signing happens
-server-side, paths/parameters are allowlisted, and responses are
-`no-store, private`, rate-limited and never expose the key, secret or
-signature. Public market data and signals stay on the fast public
-REST/WebSocket feed. Nothing on the public website changes.
+`https://api.binance.com/api/v3/*` for signed account endpoints and
+`https://data-api.binance.vision/api/v3/*` for public market endpoints:
+`account`, `openOrders`, `order`, `myTrades`, `exchangeInfo`,
+`ticker24hr`, `klines`. No buy, sell, withdraw, or POST actions exist.
+HMAC-SHA256 signing happens server-side, paths/parameters are allowlisted,
+and responses are `no-store, private`, rate-limited and never expose the
+key, secret or signature. Functions run in `sgp1` (Singapore) because
+Binance blocks Vercel's default `iad1` US region (HTTP 451). See
+`BINANCE_API_SETUP.md` for the step-by-step key setup guide.
+
+## Operations, tests and backups
+
+- `/api/health` returns `{ ok, ts }` publicly; with a valid owner session
+  cookie it adds config booleans, the function region, and (with
+  `?probe=binance`) a live Binance reachability probe. No secret values.
+- Owner portal and Binance bridge emit one-line JSON logs with timestamp,
+  event, IP, region, action and status only — never credentials or keys.
+- `bash scripts/backup-supabase.sh [dir]` makes a read-only `pg_dump`
+  backup using `SUPABASE_DB_URL` from the environment (never committed).
+  No database changes or paid add-ons.
+- CI (`.github/workflows/test.yml`) runs syntax checks, browser/signal
+  freshness tests (`tests/browser.test.js`) and owner/Binance security
+  tests (`tests/auth.test.js`) on every push.
 
 ## Deploy
 
