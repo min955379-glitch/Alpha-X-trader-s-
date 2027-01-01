@@ -1259,7 +1259,8 @@ function halalCount() { var n = 0; state.universe.forEach(function (s) { if (HAL
 function firstObsFresh(m, sym, stage, prevStage, gainRank) {
   if (prevStage || !state.initialScanDone) return false;
   if (stage !== "confirmed" && stage !== "ready") return false;
-  var trStage = stageOfResult(evalMethod(m.id, truncatedCoinData(sym, gainRank[sym], state.universe.size)));
+  var tr = evalMethod(m.id, truncatedCoinData(sym, gainRank[sym], state.universe.size));
+  var trStage = stageOf(tr.checks); /* raw stage: an old confirmed/ready setup on closed candles is a baseline */
   return trStage !== "confirmed" && trStage !== "ready";
 }
 function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
