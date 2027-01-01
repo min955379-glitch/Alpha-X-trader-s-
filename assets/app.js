@@ -143,7 +143,7 @@ function findFVG(candles) {
   if (!candles || candles.length < 3) return null;
   for (var i = candles.length - 1; i >= Math.max(2, candles.length - 18); i--) {
     var a = candles[i - 2], c = candles[i];
-    if (c.l > a.h) {
+    if (c.l > a.h && c.l >= a.h * 1.001) { /* min gap 0.10%: tinier gaps are noise (retest2 B2) */
       var filled = candles.slice(i + 1).some(function (x) { return x.c < a.h; });
       if (!filled) return { i: i, low: a.h, high: c.l, bullish: true };
     }
@@ -258,7 +258,12 @@ function fmtSetup(ts, fresh, now) {
 function stageOfResult(r) {
   var st = stageOf(r.checks);
   if (r.fresh === false && (st === "confirmed" || st === "ready")) return "watching";
-  if (st === "watching" && r.early && r.fresh) return "ready";
+  /* Early lift cap (retest2 B3): ready means at most 2 ticks missing,
+     never 4/8. Watching with 3+ ticks missing stays watching. */
+  if (st === "watching" && r.early && r.fresh) {
+    var okN = r.checks.filter(function (c) { return c.ok; }).length;
+    if (r.checks.length - okN <= 2) return "ready";
+  }
   return st;
 }
 
@@ -483,6 +488,12 @@ function evalMethod(id, d) {
     if (res !== null && fvg) for (var ti = c1h.length - 1; ti > fvg.i; ti--)
       if (c1h[ti].l <= fvg.high * 1.002 && c1h[ti].c >= fvg.low * 0.995) { touchC = c1h[ti]; break; }
     var setupF = candleT(touchC) || (fvg ? candleT(c1h[fvg.i]) : lastT);
+    /* Stricter FVG confirmed (retest2 B2, was 66-70 confirmed): the gap
+       must be formed by a real displacement candle and price must react
+       bullishly at the gap, not merely touch it. */
+    var midC = fvg ? c1h[fvg.i - 1] : null;
+    var dispF = !!(midC && midC.c > midC.o && (midC.c - midC.o) >= (midC.h - midC.l) * 0.55 && midC.c >= midC.o * 1.002);
+    var reactF = !!(touchC && touchC.c > touchC.o);
     var nearGap = !!(fvg && price >= fvg.low * 0.995 && price <= fvg.high * 1.008);
     var earlyF = !!(fvg && !touchC && price > fvg.high && price <= fvg.high * 1.01 && now - candleT(c1h[fvg.i]) <= 6 * 3600000);
     var freshF = !!(liveFresh && fvg && touchC && now - setupF <= 3600000 && now - candleT(c1h[fvg.i]) <= 12*3600000 && nearGap && price >= (fvg.low+fvg.high)/2) || (liveFresh && earlyF);
@@ -493,7 +504,9 @@ function evalMethod(id, d) {
       chk("Bullish FVG on 1H", !!fvg, fvg ? "Gap " + fmtPrice(fvg.low) + " – " + fmtPrice(fvg.high) : "No unfilled 3-candle gap in last 18 1H candles"),
       chk("Resistance below the FVG", res !== null, res !== null ? "Resistance " + fmtPrice(res) : "No swing resistance below gap"),
       chk("Liquidation level (OB low) holds", obLow && price > obLow.low, obLow ? "OB low " + fmtPrice(obLow.low) + ", price " + fmtPrice(price) : "No order block low found"),
-      chk("Price touched the resistance", !!touchC, res !== null ? "Recent 1H lows checked vs " + fmtPrice(res) : "No resistance")
+      chk("Price touched the FVG zone", !!touchC, fvg ? "Gap " + fmtPrice(fvg.low) + " \u2013 " + fmtPrice(fvg.high) : "No gap"),
+      chk("Bullish reaction at the gap", reactF, touchC ? "Touch candle " + (touchC.c > touchC.o ? "green" : "red") + ", close " + fmtPrice(touchC.c) : "No touch candle yet"),
+      chk("Displacement formed the gap", dispF, midC ? "Gap candle body " + fmtPct((midC.c / midC.o - 1) * 100) : "No gap candle")
     ]};
   }
   if (id === "gainers") {
@@ -566,7 +579,7 @@ var state = {
   chartStreams: [], chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
   book: { sym: "", bid: 0, ask: 0, ts: 0 }, aggAt: new Map(), aggSeq: new Map(), lastAgg: 0,
   chartHistLoaded: new Set(), chartHistLoading: new Set(), chartHistDone: new Set(), chartHistFailAt: new Map(),
-  notifications: [], notifSeq: 0, notifPanelOpen: false, ws2On: false, earlyAlertAt: new Map(), earlyAlertTimes: []
+  notifications: [], notifSeq: 0, notifPanelOpen: false, ws2On: false, earlyAlertAt: new Map(), earlyAlertTimes: [], notifSeen: {}
 };
 var CHART_TFS = ["1m", "15m", "30m", "1h", "4h", "1d"];
 var TF_MS = { "1m": 60000, "15m": 900000, "30m": 1800000, "1h": 3600000, "4h": 14400000, "1d": 86400000 };
@@ -634,6 +647,10 @@ function loadTickers() {
   return fetchJson("/api/v3/ticker/24hr").then(function (rows) {
     rows.forEach(function (t) {
       if (!isUsdtPair(t.symbol, t.symbol.replace(/USDT$/, ""))) return;
+      /* Dead/delisted filter (retest2 B1), same rule as /api/bootstrap:
+         frozen ticker, bid=ask=0 and last trade over 1h ago. */
+      if (!(parseFloat(t.bidPrice) > 0) && !(parseFloat(t.askPrice) > 0) &&
+          Date.now() - (parseFloat(t.closeTime) || 0) > 3600000) return;
       state.universe.add(t.symbol);
       state.tickers.set(t.symbol, {
         price: parseFloat(t.lastPrice), change: parseFloat(t.priceChangePercent),
@@ -1291,6 +1308,14 @@ function firstObsFresh(m, sym, stage, prevStage, gainRank) {
   var trStage = stageOf(tr.checks); /* raw stage: an old confirmed/ready setup on closed candles is a baseline */
   return trStage !== "confirmed" && trStage !== "ready";
 }
+/* seenConfirmed keys carry a setup-day suffix (method|sym|day), so
+   clearing must delete by prefix or it never matches (retest2 B6). */
+function clearSeenConfirmed(methodId, sym) {
+  var prefix = methodId + "|" + sym + "|";
+  Array.from(state.seenConfirmed).forEach(function (k) {
+    if (k.indexOf(prefix) === 0) state.seenConfirmed.delete(k);
+  });
+}
 function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
   var key = m.id + "|" + sym + "|" + (r && r.setupAt ? Math.floor(r.setupAt / 86400000) : "live");
   /* Stale setup: never a new BUY notification, never in signals list.
@@ -1337,7 +1362,7 @@ function runScan() {
       var d = coinData(sym, gainRank[sym], state.universe.size);
       var r = evalMethod(m.id, d);
       var stage = stageOfResult(r);
-      if (stage === "none") return;
+      if (stage === "none") { clearSeenConfirmed(m.id, sym); state.stageSince.set(m.id + "|" + sym, { stage: "none", since: now }); return; }
       var key = m.id + "|" + sym;
       var prevStage = state.stageSince.has(key) ? state.stageSince.get(key).stage : "";
       if (!state.stageSince.has(key) || state.stageSince.get(key).stage !== stage) state.stageSince.set(key, { stage: stage, since: now });
@@ -1371,7 +1396,7 @@ function runScanDirty() {
       var r = evalMethod(m.id, d);
       var stage = stageOfResult(r);
       var key = m.id + "|" + sym;
-      if (stage === "none") { state.seenConfirmed.delete(key); state.stageSince.delete(key); return; }
+      if (stage === "none") { clearSeenConfirmed(m.id, sym); state.stageSince.set(key, { stage: "none", since: now }); return; }
       var prevStage = state.stageSince.has(key) ? state.stageSince.get(key).stage : "";
       if (!state.stageSince.has(key) || state.stageSince.get(key).stage !== stage) state.stageSince.set(key, { stage: stage, since: now });
       rows.push({ sym: sym, side: "BUY", stage: stage, checks: r.checks, summary: r.summary,
@@ -1654,6 +1679,12 @@ function loadCoinScope() {
 /* ---- bell history: newest on top, kept in localStorage ---- */
 function saveNotifications() {
   try { localStorage.setItem(NOTIF_KEY, JSON.stringify(state.notifications.slice(0, 100))); } catch (e) {}
+  try { /* dedupe memory survives clearing the bell list (retest2 B6) */
+    var cutoff = Date.now() - 21600000, keep = {};
+    Object.keys(state.notifSeen || {}).forEach(function (k) { if (state.notifSeen[k] > cutoff) keep[k] = state.notifSeen[k]; });
+    state.notifSeen = keep;
+    localStorage.setItem(NOTIF_KEY + "Seen", JSON.stringify(keep));
+  } catch (e) {}
 }
 function loadNotifications() {
   try {
@@ -1669,6 +1700,8 @@ function loadNotifications() {
       state.notifSeq = state.notifications.reduce(function (m, n) { return Math.max(m, n.id || 0); }, 0);
     }
   } catch (e) { state.notifications = []; }
+  try { state.notifSeen = JSON.parse(localStorage.getItem(NOTIF_KEY + "Seen") || "{}") || {}; }
+  catch (e) { state.notifSeen = {}; }
   renderBell();
   renderNotifPanel();
 }
@@ -1809,11 +1842,17 @@ function notifySignal(sym, side, method, price, kind, setupAt, fresh) {
   if (fresh === false) return; /* stale setup: never presented as new */
   kind = kind === "early" ? "early" : "confirmed";
   var key = sym + "|" + method + "|BUY|" + kind;
+  var coinKey = sym + "|BUY|" + kind; /* per-coin dedupe, any method (retest2 B6) */
   var now = Date.now();
   var windowMs = kind === "early" ? 7200000 : 21600000;
+  var coinWindowMs = 1800000; /* same coin + kind: at most one alert per 30m */
   var dupe = state.signalToasts.some(function (t) { return t.key === key && now - t.time < windowMs; }) ||
-    state.notifications.some(function (n) { return n.key === key && now - n.time < windowMs; });
+    state.notifications.some(function (n) { return n.key === key && now - n.time < windowMs; }) ||
+    state.notifications.some(function (n) { return n.sym === sym && n.kind === kind && now - n.time < coinWindowMs; }) ||
+    (state.notifSeen[key] && now - state.notifSeen[key] < windowMs) ||
+    (state.notifSeen[coinKey] && now - state.notifSeen[coinKey] < coinWindowMs);
   if (!dupe) {
+    state.notifSeen[key] = now; state.notifSeen[coinKey] = now;
     if (state.popupsOn) {
     var toast = { id: ++state.toastSeq, key: key, sym: sym, side: "BUY", kind: kind, method: method,
       price: price, time: now, setupAt: setupAt || null, fresh: fresh !== false, remaining: toastTtl(), paused: false, timer: null, armedAt: now };

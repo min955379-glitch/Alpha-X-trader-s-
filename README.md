@@ -92,10 +92,8 @@ Guide. It is not claimed to be the reference site's secret formula.
   (82 confirmed by multiple screening sources, 85 single-source/disputed,
   labelled in the site). Screening research, not a fatwa. 500-700 halal
   Binance coins do not exist on defensible evidence; see halal research.
-- Public market feed uses Binance public APIs with no browser key (a key
-  does not speed the public feed, and a secret in a website would be
-  stolen); the owner's spot API key is optional and server-side only
-  (see "Live Binance SPOT API bridge" below). One cached
+- Binance public API only, no API key (a key does not speed the public
+  feed, and a secret in a website would be stolen): one cached
   `/api/bootstrap` request (Vercel CDN, 15s + short stale window,
   ETag/304) returns all tickers, heatmap RSI for all coins, and candles for deep-scan coins (top 180 by volume + all halal + top 50 absolute movers).
   The big payload refetches only every 30 minutes while streams are
@@ -202,50 +200,7 @@ python3 -m http.server 8080
 # then visit http://localhost:8080
 ```
 
-## Live Binance SPOT API bridge (optional, server-side only)
-
-`/api/binance-spot` connects the owner's real Binance **spot** account using
-environment variables only — never browser code, never the repository:
-
-- `BINANCE_API_KEY` — Binance spot API key, **"Enable Reading" only**
-  (no trading, no withdrawal permission needed).
-- `BINANCE_API_SECRET` — matching secret.
-- `OWNER_PORTAL_SESSION_SECRET` — strong random 256-bit session signing
-  secret, required by both the owner portal and this bridge; no backup
-  value exists in code.
-- `OWNER_PORTAL_USER_HASH` / `OWNER_PORTAL_PASS_HASH` — SHA-256 hashes of
-  the existing owner username and password, moved out of code into Vercel
-  environment variables without changing the credentials.
-
-Set all five in Vercel → Project Settings → Environment Variables for
-Production and Preview. Only the logged-in owner (valid
-`alpha_owner_session` cookie) can call `/api/binance-spot`; token headers
-are not accepted. The bridge is **read-only GET** to
-`https://api.binance.com/api/v3/*` for signed account endpoints and
-`https://data-api.binance.vision/api/v3/*` for public market endpoints:
-`account`, `openOrders`, `order`, `myTrades`, `exchangeInfo`,
-`ticker24hr`, `klines`. No buy, sell, withdraw, or POST actions exist.
-HMAC-SHA256 signing happens server-side, paths/parameters are allowlisted,
-and responses are `no-store, private`, rate-limited and never expose the
-key, secret or signature. Functions run in `sin1` (Singapore) because
-Binance blocks Vercel's default `iad1` US region (HTTP 451). See
-`BINANCE_API_SETUP.md` for the step-by-step key setup guide.
-
-## Operations, tests and backups
-
-- `/api/health` returns `{ ok, ts }` publicly; with a valid owner session
-  cookie it adds config booleans, the function region, and (with
-  `?probe=binance`) a live Binance reachability probe. No secret values.
-- Owner portal and Binance bridge emit one-line JSON logs with timestamp,
-  event, IP, region, action and status only — never credentials or keys.
-- `bash scripts/backup-supabase.sh [dir]` makes a read-only `pg_dump`
-  backup using `SUPABASE_DB_URL` from the environment (never committed).
-  No database changes or paid add-ons.
-- CI (`.github/workflows/test.yml`) runs syntax checks, browser/signal
-  freshness tests (`tests/browser.test.js`) and owner/Binance security
-  tests (`tests/auth.test.js`) on every push.
-
 ## Deploy
 
-Static site + serverless functions (`vercel.json`, output directory `.`).
-Deploy only when the owner approves.
+Static site (`vercel.json`, output directory `.`). Deploy only when the
+owner approves.

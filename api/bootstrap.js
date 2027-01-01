@@ -59,11 +59,16 @@ function rsiLast(closes) {
 }
 async function build() {
   var rows = await fetchJson("/api/v3/ticker/24hr");
-  var tickers = [];
+  var tickers = [], nowMs = Date.now();
   rows.forEach(function (t) {
     if (!/USDT$/.test(t.symbol)) return;
     var b = t.symbol.slice(0, -4);
     if (STABLE[b] || /(UP|DOWN|BULL|BEAR)USDT$/.test(t.symbol)) return;
+    /* Dead/delisted filter (retest2 B1): Binance keeps frozen tickers
+       for delisted pairs (bid=ask=0, closeTime days/years old). They
+       polluted universe/deep/gainers/heatmap (207 of 737). Trading only. */
+    if (!(parseFloat(t.bidPrice) > 0) && !(parseFloat(t.askPrice) > 0) &&
+        nowMs - (parseFloat(t.closeTime) || 0) > 3600000) return;
     tickers.push([t.symbol, pnum(t.lastPrice,8), pnum(t.priceChangePercent,6), pnum(t.openPrice,8),
       pnum(t.highPrice,8), pnum(t.lowPrice,8), pnum(t.quoteVolume,6)]);
   });
@@ -105,7 +110,7 @@ async function build() {
 async function getPayload() {
   var now = Date.now();
   if (cache.payload && now - cache.ts < 20000) return cache.payload;
-  if (cache.payload && now - cache.ts < 300000) { /* serve stale instantly, rebuild in background */
+  if (cache.payload && now - cache.ts < 120000) { /* serve stale instantly (max 2m), rebuild in background */
     if (!cache.building) cache.building = build().then(function(p){ setCache(p); cache.building=null; })
       .catch(function(){ cache.building=null; });
     return cache.payload;
@@ -116,12 +121,22 @@ async function getPayload() {
   return cache.building;
 }
 module.exports = async function handler(req, res) {
+  var method = String((req && req.method) || "GET").toUpperCase();
+  if (method === "OPTIONS") { /* never return the full payload for OPTIONS (retest2) */
+    res.setHeader("Allow", "GET, HEAD, OPTIONS"); res.setHeader("Cache-Control", "no-store");
+    res.statusCode = 204; res.end(); return;
+  }
+  if (method !== "GET" && method !== "HEAD") {
+    res.setHeader("Allow", "GET, HEAD, OPTIONS"); res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.statusCode = 405; res.end(JSON.stringify({ error: "method not allowed" })); return;
+  }
   try {
     var payload = await getPayload();
     var etag = cache.etag || ('"' + payload.ts + "-" + payload.count + "-" + payload.deepCount + '"');
-    res.setHeader("Cache-Control", "public, s-maxage=30, stale-while-revalidate=300");
-    res.setHeader("Vercel-CDN-Cache-Control", "public, s-maxage=30, stale-while-revalidate=300");
-    res.setHeader("CDN-Cache-Control", "public, s-maxage=30, stale-while-revalidate=300");
+    res.setHeader("Cache-Control", "public, s-maxage=15, stale-while-revalidate=60");
+    res.setHeader("Vercel-CDN-Cache-Control", "public, s-maxage=15, stale-while-revalidate=60");
+    res.setHeader("CDN-Cache-Control", "public, s-maxage=15, stale-while-revalidate=60");
     res.setHeader("Vary", "Accept-Encoding");
     res.setHeader("ETag", etag);
     var inm = req.headers && req.headers["if-none-match"];
@@ -133,7 +148,8 @@ module.exports = async function handler(req, res) {
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.statusCode = 200;
     var ae = String((req.headers && req.headers["accept-encoding"]) || "");
-    if (cache.gz && /gzip/.test(ae)) { res.setHeader("Content-Encoding", "gzip"); res.end(cache.gz); }
+    if (method === "HEAD") res.end();
+    else if (cache.gz && /gzip/.test(ae)) { res.setHeader("Content-Encoding", "gzip"); res.end(cache.gz); }
     else res.end(cache.body || JSON.stringify(payload));
   } catch (e) {
     res.setHeader("Cache-Control", "no-store");
