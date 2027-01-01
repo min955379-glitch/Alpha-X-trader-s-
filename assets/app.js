@@ -248,6 +248,12 @@ function fmtAgeMs(ms) {
   if (sec < 172800) return Math.floor(sec / 3600) + "h " + Math.floor((sec % 3600) / 60) + "m ago";
   return Math.floor(sec / 86400) + "d " + Math.floor((sec % 86400) / 3600) + "h ago";
 }
+function fmtSetupCandle(ts, fresh) {
+  if (!ts) return "Setup candle \u2014";
+  var d = new Date(ts + 5 * 3600000);
+  var hh = String(d.getUTCHours()).padStart(2, "0"), mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return "Setup candle " + hh + ":" + mm + " PKT \u00b7 " + (fresh ? "Fresh" : "Old");
+}
 function fmtSetup(ts, fresh, now) {
   if (!ts) return "Setup time —";
   var d = new Date(ts + 5 * 3600000); /* PKT = UTC+5, no DST */
@@ -576,7 +582,7 @@ var state = {
   lastCheck: 0, lastData: 0, bootstrapTs: 0, lastBootstrapFetch: 0, bootstrapEtag: "", wsOn: false, booted: false, initialScanDone: false,
   heatZone: "all", heatScope: "all", scanScope: "all", coinScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage", methodLimit: 30,
   alertsOn: false, popupsOn: true, moreBannerShown: false, moreBannerDone: false, moreBannerUntil: Date.now() + 45000, moreQueued: 0, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false,
-  chartStreams: [], chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
+  chartStreams: [], deepStreams: [], chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
   book: { sym: "", bid: 0, ask: 0, ts: 0 }, aggAt: new Map(), aggSeq: new Map(), lastAgg: 0,
   chartHistLoaded: new Set(), chartHistLoading: new Set(), chartHistDone: new Set(), chartHistFailAt: new Map(),
   notifications: [], notifSeq: 0, notifPanelOpen: false, ws2On: false, earlyAlertAt: new Map(), earlyAlertTimes: [], notifSeen: {}
@@ -782,7 +788,7 @@ function connectConn(conn) {
     if (conn.proTimer) clearTimeout(conn.proTimer);
     conn.proTimer = setTimeout(function () { proactiveReconnect(conn); }, WS_PROACTIVE_MS);
     if (conn === wsMain) {
-      subscribeAll(conn, klineStreams(["15m"]), 0);
+      state.deepStreams = klineStreams(["15m"]); subscribeAll(conn, state.deepStreams, 0);
       state.chartStreams = []; syncChartStream();
     }
     pumpWsSend(conn);
@@ -1198,21 +1204,31 @@ function onKlineEvent(msg) {
   scheduleScan();
   liveChartTick(sym);
 }
+function syncDeepStreams() {
+  if (!state.started || !state.tickers.size) return;
+  var want = klineStreams(["15m"]);
+  var cur = state.deepStreams || [];
+  var add = want.filter(function (x) { return cur.indexOf(x) < 0; });
+  if (add.length && wsMain.on) subscribeAll(wsMain, add, 700);
+  if (add.length) state.deepStreams = cur.concat(add);
+  var missing = deepSymbols().filter(function (sym) { return !state.candles.has(sym + "|1h"); });
+  if (missing.length) queueCandles(missing.slice(0, 40), ["1h", "30m", "15m", "4h", "1d"], 220, true);
+}
 function scheduleScan() {
   if (state.scanTimer || !state.booted || !state.started) return;
   /* Coalesce stream bursts briefly: affected coins are rechecked
-     within ~75ms of a tick, on the live forming candle. */
+     within ~16ms of a tick, on the live forming candle. */
   state.scanTimer = setTimeout(function () {
     state.scanTimer = null;
     if (state.dirty.size) runScanDirty(); else runScan();
-  }, 75);
+  }, 16);
 }
-/* Rank cache (4s): sorting 737 tickers on every 75ms dirty scan was
+/* Rank cache (1s): sorting 737 tickers on every 75ms dirty scan was
    wasted work; volume/change ranks do not need tick precision. */
 var rankCache = { at: 0, ranked: [], gainRank: {}, deep: [] };
 function refreshRanks() {
   var now = Date.now();
-  if (rankCache.ranked.length && now - rankCache.at < 4000) return rankCache;
+  if (rankCache.ranked.length && now - rankCache.at < 1000) return rankCache;
   var entries = Array.from(state.tickers.entries());
   var ranked = entries.slice()
     .sort(function (a, b) { return (b[1].quoteVol || 0) - (a[1].quoteVol || 0); })
@@ -1294,7 +1310,7 @@ function deepSymbols() { return refreshRanks().deep; }
 function halalCount() { var n = 0; state.universe.forEach(function (s) { if (HALAL_SET[base(s)]) n++; }); return n; }
 /* Confirmed BUY fires the tick the checklist completes (live candle).
    EARLY "BUY forming" fires once when a coin first becomes Ready
-   (one tick missing), deduped 15 min per coin+method and capped so
+   (one tick missing), deduped 5 min per coin+method, cap 12/10min and capped so
    the bell never floods. Early is labelled not-confirmed. */
 /* First-observation check: true only when this coin+method has never
    been observed this session AND the setup did not already exist on
@@ -1340,7 +1356,7 @@ function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
       (prevStage || firstFresh)) {
     var last = state.earlyAlertAt.get(key) || 0;
     state.earlyAlertTimes = state.earlyAlertTimes.filter(function (t) { return now - t < 600000; });
-    if (now - last >= 900000 && state.earlyAlertTimes.length < 4) {
+    if (now - last >= 300000 && state.earlyAlertTimes.length < 12) {
       state.earlyAlertAt.set(key, now);
       state.earlyAlertTimes.push(now);
       notifySignal(sym, "BUY", m.name, price, "early", r ? r.setupAt : null, r ? r.fresh : null);
@@ -1414,7 +1430,7 @@ function runScanDirty() {
   state.lastCheck = now;
   state.resultsVer = (state.resultsVer || 0) + 1;
   paintLive();
-  if (!state.lastDirtyRender || now - state.lastDirtyRender > 2000) { state.lastDirtyRender = now; render(false); }
+  if (!state.lastDirtyRender || now - state.lastDirtyRender > 500) { state.lastDirtyRender = now; render(false); }
 }
 /* 1-second safety recheck of ready/confirmed candidates only (cheap:
    usually a few dozen coins). Live ticks already recheck in ~75ms and
@@ -1518,7 +1534,7 @@ function maybeRefreshBootstrap(force) {
   if (!state.apiMode || document.hidden) return;
   var now = Date.now();
   var wsFresh = state.wsOn && now - (state.lastWs || 0) < 20000;
-  var due = force ? 60000 : (wsFresh ? 1800000 : 300000);
+  var due = force ? 15000 : (wsFresh ? 120000 : 60000);
   if (now - (state.lastBootstrapFetch || 0) < due) return;
   fetchBootstrap().then(function (p) {
     if (p && applyBootstrap(p)) { saveSnapshot(p); runScan(); }
@@ -1591,7 +1607,7 @@ function renderToastStack() {
       "<div class='signal-toast-main'><b>" + title + "</b>" +
       "<span class='signal-toast-meta'>" + esc(t.method) + " \u00b7 " + fmtPrice(t.price) +
       " \u00b7 <span data-toast-ago='" + t.id + "'>" + ago(t.time) + "</span>" +
-      (t.setupAt ? " \u00b7 " + esc(fmtSetup(t.setupAt, t.fresh !== false)) : "") + "</span></div>" +
+      (t.setupAt ? " \u00b7 " + esc(fmtSetupCandle(t.setupAt, t.fresh !== false)) : "") + "</span></div>" +
       "<div class='signal-toast-actions'><a class='btn btn-primary' href='#coin/" + esc(t.sym) +
       "' data-toast-open='" + t.id + "'>" + (deskToast ? "Open" : "Open " + esc(base(t.sym))) + "</a>" +
       "<button type='button' class='signal-toast-close' data-toast-close='" + t.id +
@@ -1795,7 +1811,7 @@ function renderNotifPanel() {
       "' data-notif-id='" + n.id + "'><b>" + esc(base(n.sym)) + (early ? " BUY forming \u2014 EARLY (not confirmed)" : " BUY") + best + "</b>" +
       "<span class='signal-toast-meta'>" + esc(n.method) + " \u00b7 " + fmtPrice(n.price) +
       " \u00b7 <span data-notif-ago='" + n.id + "'>" + ago(n.time) + "</span>" +
-      (n.setupAt ? " \u00b7 " + esc(fmtSetup(n.setupAt, n.fresh !== false)) : "") + "</span>" +
+      (n.setupAt ? " \u00b7 " + esc(fmtSetupCandle(n.setupAt, n.fresh !== false)) : "") + "</span>" +
       "<div class='notif-item-actions'><a class='btn btn-primary' href='#coin/" + esc(n.sym) +
       "' data-notif-open='" + n.id + "'>Open " + esc(base(n.sym)) + "</a></div></div>";
   }).join("");
@@ -3188,8 +3204,9 @@ function boot() {
     connectWs();
     connectWs2();
     runScan();
-    setInterval(runScan, 5000); /* safety full recheck; live streams recheck within ~75ms */
-    setInterval(recheckCandidates, 1000); /* 1s recheck: ready/confirmed candidates only */
+    setInterval(runScan, 2000); /* safety full recheck; live streams recheck within ~16ms */
+    setInterval(recheckCandidates, 250); /* 250ms recheck: ready/confirmed candidates only */
+    setInterval(syncDeepStreams, 2000); /* new movers get candles+stream within ~2s */
     setInterval(paintLive, 1000);
     setInterval(function () {
       updateChartCountdown();
@@ -3205,7 +3222,7 @@ function boot() {
     setInterval(function () {
       if (!state.wsOn && !document.hidden) loadTickers().catch(function () {});
     }, 30000); /* backup only, hidden tab paused */
-    setInterval(function () { maybeRefreshBootstrap(false); }, 60000);
+    setInterval(function () { maybeRefreshBootstrap(false); }, 15000);
     var refreshIdx = 0;
     setInterval(function () {
       if (state.apiMode) return;
@@ -3271,6 +3288,6 @@ if (typeof document !== "undefined") {
   else boot();
 }
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, stageOfResult: stageOfResult, fmtSetup: fmtSetup, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS, WS_ENDPOINTS: WS_ENDPOINTS, WS_PROACTIVE_MS: WS_PROACTIVE_MS, wsBackoffMs: wsBackoffMs, REST_BASES: REST_BASES, waLink: waLink, waOwnerMsg: waOwnerMsg, waDevMsg: waDevMsg };
+  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, stageOfResult: stageOfResult, fmtSetup: fmtSetup, fmtSetupCandle: fmtSetupCandle, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS, WS_ENDPOINTS: WS_ENDPOINTS, WS_PROACTIVE_MS: WS_PROACTIVE_MS, wsBackoffMs: wsBackoffMs, REST_BASES: REST_BASES, waLink: waLink, waOwnerMsg: waOwnerMsg, waDevMsg: waDevMsg };
 }
 })();
