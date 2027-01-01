@@ -227,7 +227,7 @@ are not accepted. The bridge is **read-only GET** to
 `ticker24hr`, `klines`. No buy, sell, withdraw, or POST actions exist.
 HMAC-SHA256 signing happens server-side, paths/parameters are allowlisted,
 and responses are `no-store, private`, rate-limited and never expose the
-key, secret or signature. Functions run in `sgp1` (Singapore) because
+key, secret or signature. Functions run in `sin1` (Singapore) because
 Binance blocks Vercel's default `iad1` US region (HTTP 451). See
 `BINANCE_API_SETUP.md` for the step-by-step key setup guide.
 

@@ -10,7 +10,7 @@ Hand this guide to another agent. **Never paste any secret value into chat, code
   - `BINANCE_API_SECRET`
 - **Environments:** tick **Production** and **Preview**
 - **Binance key permissions:** **"Enable Reading" ONLY**. Do **not** enable Enable Trading, Enable Margin, Enable Futures, or Enable Withdrawals. Spot only.
-- **Server region:** `sgp1` (Singapore) — already set in `vercel.json`. Reason: Binance blocks Vercel's default US region `iad1` (HTTP 451 on `api.binance.com`), while `sgp1` is Binance-accessible and free on Hobby. Do not change back to `iad1`.
+- **Server region:** `sin1` (Singapore) — already set in `vercel.json`. Reason: Binance blocks Vercel's default US region `iad1` (HTTP 451 on `api.binance.com`), while `sin1` is Binance-accessible and free on Hobby. Do not change back to `iad1`.
 
 ## Click-by-click in Vercel
 
@@ -32,7 +32,7 @@ Only the **logged-in owner** can call the Binance bridge; it uses the same `alph
 
 1. Open the preview deployment URL given by the owner and sign in at `/saad-owner-portal-8k4m` with the owner credentials.
 2. Call `/api/health?probe=binance` while logged in. Expected:
-   - `checks.region`: `"sgp1"`
+   - `checks.region`: `"sin1"`
    - `checks.binanceKeysConfigured`: `true`
    - `binanceProbe.spotApi.ok`: `true` (HTTP 200 from `api.binance.com/api/v3/ping`)
    - `binanceProbe.publicDataApi.ok`: `true`

@@ -4,7 +4,7 @@
   "buildCommand": null,
   "outputDirectory": ".",
   "framework": null,
-  "regions": ["sgp1"],
+  "regions": ["sin1"],
   "functions": { "api/bootstrap.js": { "maxDuration": 60 }, "api/owner-portal.js": { "maxDuration": 15 }, "api/binance-spot.js": { "maxDuration": 15 }, "api/health.js": { "maxDuration": 15 } },
   "headers": [
     { "source": "/(.*)", "headers": [
