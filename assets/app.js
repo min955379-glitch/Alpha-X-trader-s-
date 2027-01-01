@@ -328,7 +328,7 @@ function evalMethod(id, d) {
     var approaching = !!(ob && left && ob.displacement && price > ob.high && price <= ob.high * 1.01);
     var notPumped = !!(ob && price >= ob.low * 0.995 && price <= ob.high * 1.008);
     var earlyOb = !!(ob && left && (inZone || approaching || (near && retestFresh && price >= ob.low)) && pumpedPct <= 1.0);
-    var fresh = !!(earlyOb || (ob && retestFresh && pumpedPct <= 0.8));
+    var fresh = !!(liveFresh && (earlyOb || (ob && retestFresh && pumpedPct <= 0.8)));
     var setupAt = (inZone || approaching) ? (candleT(last15) || now) : (retestAt || (ob ? ob.t : null));
     var staleOb = "";
     if (ob && !fresh && pumpedPct > 0.8) staleOb = "Already pumped +" + pumpedPct.toFixed(2) + "% above zone top — old setup, watching only";
@@ -379,7 +379,7 @@ function evalMethod(id, d) {
     var earlyRsi = r1.now !== null && r1.prev !== null && r1.now >= 28 && r1.now <= 32 && r1.now > r1.prev &&
       r1.min !== null && r1.min <= 30;
     var setupR = earlyRsi && !crossFresh ? lastT : (crossAt || lastT);
-    var freshR = crossFresh || earlyRsi;
+    var freshR = liveFresh && (crossFresh || earlyRsi);
     var staleR = "";
     if (!freshR && crossAt) staleR = "RSI crossed 30 " + fmtAgeMs(now - crossAt) + " — old recovery, watching only";
     else if (!freshR) staleR = "No fresh RSI cross above 30 yet — watching only";
@@ -453,7 +453,7 @@ function evalMethod(id, d) {
     }
     if (!second && lowsH.length) second = lowsH[lowsH.length - 1];
     var setupH = second ? candleT(c1h[second.i]) : lastT;
-    var pivotFresh = setupH !== null && now - setupH <= 6 * 3600000;
+    var pivotFresh = liveFresh && setupH !== null && now - setupH <= 6 * 3600000;
     var rsiPrev2 = r1.series && r1.series.length > 2 ? r1.series[r1.series.length - 3] : null;
     var turning = r1.now !== null && ((r1.prev !== null && r1.now > r1.prev) ||
       (rsiPrev2 !== null && r1.now > rsiPrev2));
@@ -485,7 +485,7 @@ function evalMethod(id, d) {
     var setupF = candleT(touchC) || (fvg ? candleT(c1h[fvg.i]) : lastT);
     var nearGap = !!(fvg && price >= fvg.low * 0.995 && price <= fvg.high * 1.008);
     var earlyF = !!(fvg && !touchC && price > fvg.high && price <= fvg.high * 1.01 && now - candleT(c1h[fvg.i]) <= 6 * 3600000);
-    var freshF = !!(fvg && touchC && now - setupF <= 2 * 3600000 && nearGap) || earlyF;
+    var freshF = !!(liveFresh && fvg && touchC && now - setupF <= 3600000 && now - candleT(c1h[fvg.i]) <= 12*3600000 && nearGap && price >= (fvg.low+fvg.high)/2) || (liveFresh && earlyF);
     return { side: "BUY", setupAt: setupF, fresh: freshF, early: earlyF,
       zone: fvg ? { low: fvg.low, high: fvg.high } : null, invalidation: obLow ? obLow.low : null,
       staleReason: freshF ? "" : "Old/pumped FVG — watching only, not a new BUY",
@@ -522,7 +522,7 @@ function evalMethod(id, d) {
     var fvgI = findFVG(c1h), obI = findOrderBlock(c1h);
     var up4 = uptrend(d.candles["4h"]);
     var setupI = candleT(sweepC) || (fvgI ? candleT(c1h[fvgI.i]) : (obI ? obI.t : null));
-    var freshI = setupI !== null && now - setupI <= 6 * 3600000;
+    var freshI = liveFresh && setupI !== null && now - setupI <= 6 * 3600000;
     return { side: "BUY", setupAt: setupI, fresh: freshI,
       zone: obI ? { low: obI.low, high: obI.high } : null, invalidation: obI ? obI.low : null,
       staleReason: freshI ? "" : "Old ICT setup — watching only, not a new BUY",
@@ -1292,7 +1292,7 @@ function firstObsFresh(m, sym, stage, prevStage, gainRank) {
   return trStage !== "confirmed" && trStage !== "ready";
 }
 function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
-  var key = m.id + "|" + sym + "|" + (r && r.setupAt ? Math.floor(r.setupAt / 3600000) : "live");
+  var key = m.id + "|" + sym + "|" + (r && r.setupAt ? Math.floor(r.setupAt / 86400000) : "live");
   /* Stale setup: never a new BUY notification, never in signals list.
      Initial scan also never notifies (initialScanDone guard below).
      First observation of a coin+method this session is a baseline: it
@@ -1810,7 +1810,7 @@ function notifySignal(sym, side, method, price, kind, setupAt, fresh) {
   kind = kind === "early" ? "early" : "confirmed";
   var key = sym + "|" + method + "|BUY|" + kind;
   var now = Date.now();
-  var windowMs = kind === "early" ? 900000 : 60000;
+  var windowMs = kind === "early" ? 7200000 : 21600000;
   var dupe = state.signalToasts.some(function (t) { return t.key === key && now - t.time < windowMs; }) ||
     state.notifications.some(function (n) { return n.key === key && now - n.time < windowMs; });
   if (!dupe) {

@@ -11,7 +11,7 @@ var HALAL_CONFIRMED = { "ADA":1,"ALGO":1,"AMP":1,"API3":1,"APT":1,"AR":1,"ARB":1
 var HALAL_SET = {}; HALAL_LIST.forEach(function (b) { HALAL_SET[b] = 1; });
 function isHalalBase(b) { return !!HALAL_SET[b]; }
 
-var TFS = [["15m",100,900000],["30m",100,1800000],["1h",220,3600000],["4h",140,14400000],["1d",220,86400000]];
+var TFS = [["15m",64,900000],["30m",64,1800000],["1h",140,3600000],["4h",90,14400000],["1d",190,86400000]];
 var BASES = ["https://data-api.binance.vision","https://api.binance.com","https://api1.binance.com","https://api2.binance.com","https://api3.binance.com","https://api4.binance.com"];
 var baseIdx = 0; /* remembered working mirror, rotates on failure */
 var cache = { ts: 0, payload: null, building: null, body: null, gz: null, etag: "" };
