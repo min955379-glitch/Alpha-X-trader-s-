@@ -1830,12 +1830,12 @@ function coinRow(row, methodId) {
   var lab = stageLabel(row);
   var labCls = row.stage === "confirmed" ? "stage-buy"
     : row.stage === "ready" ? "stage-ready" : row.stage === "watching" ? "stage-watch" : "stage-none";
-  return "<article class='coin-row'><button class='coin-head' type='button' aria-expanded='false' data-expand data-sym='" + row.sym + "'>" +
+  return "<article class='coin-row'><button class='coin-head coin-head-compact' type='button' aria-expanded='false' data-expand data-sym='" + row.sym + "'>" +
     "<span class='coin-ico'>" + esc(base(row.sym).slice(0, 4)) + "</span>" +
-    "<span class='coin-main'><b>" + esc(base(row.sym)) + "<span class='coin-pair'>/USDT</span></b>" +
-    "<span>" + esc(row.summary) + "</span>" +
+    "<span class='coin-main'><b class='coin-sym'>" + esc(base(row.sym)) + "<span class='coin-pair'>/USDT</span></b>" +
+    "<span class='coin-reason'>" + esc(row.summary) + "</span>" +
     "<span class='setup-meta'>" + esc(fmtSetup(row.setupAt, row.fresh)) +
-    (row.invalidation ? " \u00b7 Invalidation " + esc(fmtPrice(row.invalidation)) : "") + "</span></span>" +
+    (row.invalidation ? " \u00b7 Inv. " + esc(fmtPrice(row.invalidation)) : "") + "</span></span>" +
     "<span class='coin-nums'><b>" + fmtPrice(row.price) + "</b><span class='" + (row.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(row.change) + "</span></span>" +
     "<span class='coin-stage'><span class='stage-lab " + labCls + "'>● " + lab + "</span><span class='stage-ago'>" + ago(row.since) + "</span></span>" +
     "<span class='coin-bars'>" + bars(row) + "<span class='bars-frac'>" + row.ok + "/" + row.total + "</span></span>" +
@@ -2009,7 +2009,7 @@ function viewPulse() {
     return list.map(function (h) {
       return "<tr><td><a class='pulse-coin-link' href='#coin/" + h.sym + "'><b>" + esc(base(h.sym)) + "/USDT</b></a></td><td class='num'>" + h.rsi.toFixed(1) + "</td>" +
         "<td class='num " + (h.change >= 0 ? "pos" : "neg") + "'>" + fmtPct(h.change) + "</td>" +
-        "<td>" + (h.rsi >= 70 || h.rsi <= 30 ? "<span class='pill pill-red'>Monitoring</span>" : "") + "</td></tr>";
+        "<td>" + (h.rsi >= 70 || h.rsi <= 30 ? "<span class='pill pill-red coin-pill'>Monitoring</span>" : "") + "</td></tr>";
     }).join("");
   }
   return "<h1 class='page-title'>Market pulse</h1><p class='lead'>Market pulse: RSI extremes, top movers, and coins one tick away from a signal.</p>" +
@@ -2022,9 +2022,9 @@ function viewPulse() {
     "</tbody></table></div></section>" +
     "<section class='panel'><h2>Monitoring — ready coins</h2><p class='muted small'>One checklist tick missing. A confirmed signal can come any time.</p>" +
     (monitoring.length ? "<div class='rows'>" + monitoring.slice(0, 20).map(function (x) {
-        return "<div class='coin-row'><div class='coin-head'><span class='coin-ico'>" + esc(base(x.row.sym).slice(0, 4)) + "</span>" +
-          "<span class='coin-main'><b><a href='#method/" + x.method.id + "'>" + esc(base(x.row.sym)) + "/USDT</a> <span class='badge badge-early'>BUY FORMING</span></b><span>" + esc(x.method.name) + " \u00b7 " + esc(x.row.summary) + "</span><span class='setup-meta'>" + esc(fmtSetup(x.row.setupAt, x.row.fresh)) + "</span></span>" +
-          "<span class='pill pill-red'>Monitoring</span></div></div>";
+        return "<div class='coin-row'><div class='coin-head coin-head-compact coin-head-monitoring'><span class='coin-ico'>" + esc(base(x.row.sym).slice(0, 4)) + "</span>" +
+          "<span class='coin-main'><b class='coin-sym'><a href='#method/" + x.method.id + "'>" + esc(base(x.row.sym)) + "/USDT</a> <span class='badge badge-early'>BUY FORMING</span></b><span class='coin-reason'>" + esc(x.method.name) + " \u00b7 " + esc(x.row.summary) + "</span><span class='setup-meta'>" + esc(fmtSetup(x.row.setupAt, x.row.fresh)) + "</span></span>" +
+          "<span class='pill pill-red coin-pill'>Monitoring</span></div></div>";
       }).join("") + "</div>"
       : "<div class='empty'>No ready coins right now.</div>") + "</section>";
 }
