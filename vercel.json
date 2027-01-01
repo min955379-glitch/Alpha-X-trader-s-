@@ -23,6 +23,10 @@
     { "source": "/saad-owner-portal-8k4m", "headers": [
       { "key": "Cache-Control", "value": "no-store, private" },
       { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+    ] },
+    { "source": "/api/binance-spot", "headers": [
+      { "key": "Cache-Control", "value": "no-store, private" },
+      { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
     ] }
   ],
   "rewrites": [

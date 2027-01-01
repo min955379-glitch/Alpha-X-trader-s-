@@ -5,6 +5,11 @@
 # large data/output directories from version control.
 # ============================================================
 
+# --- Secrets / environment (NEVER commit) ---
+.env
+.env.*
+!.env.example
+
 # --- Heavy data files (store in Google Drive, NOT here) ---
 *.csv
 *.tsv

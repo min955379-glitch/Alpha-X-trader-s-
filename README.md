@@ -92,8 +92,10 @@ Guide. It is not claimed to be the reference site's secret formula.
   (82 confirmed by multiple screening sources, 85 single-source/disputed,
   labelled in the site). Screening research, not a fatwa. 500-700 halal
   Binance coins do not exist on defensible evidence; see halal research.
-- Binance public API only, no API key (a key does not speed the public
-  feed, and a secret in a website would be stolen): one cached
+- Public market feed uses Binance public APIs with no browser key (a key
+  does not speed the public feed, and a secret in a website would be
+  stolen); the owner's spot API key is optional and server-side only
+  (see "Live Binance SPOT API bridge" below). One cached
   `/api/bootstrap` request (Vercel CDN, 15s + short stale window,
   ETag/304) returns all tickers, heatmap RSI for all coins, and candles for deep-scan coins (top 180 by volume + all halal + top 50 absolute movers).
   The big payload refetches only every 30 minutes while streams are
@@ -200,7 +202,30 @@ python3 -m http.server 8080
 # then visit http://localhost:8080
 ```
 
+## Live Binance SPOT API bridge (optional, server-side only)
+
+`/api/binance-spot` connects the owner's real Binance **spot** account using
+environment variables only — never browser code, never the repository:
+
+- `BINANCE_API_KEY` — Binance spot API key, **"Enable Reading" only**
+  (no trading, no withdrawal permission needed).
+- `BINANCE_API_SECRET` — matching secret.
+- `BINANCE_API_ACCESS_TOKEN` — high-entropy token for `x-binance-token`
+  auth, or use the existing owner-portal session cookie
+  (`OWNER_PORTAL_SESSION_SECRET` / `OWNER_PORTAL_PASS_HASH`).
+
+Set these in Vercel → Project Settings → Environment Variables, scoped to
+Production (and Preview if wanted), then redeploy. The bridge only calls
+`https://api.binance.com/api/v3/*` (spot), HMAC-SHA256 signs private
+requests server-side, and all query parameters/paths are allowlisted.
+Actions: `account`, `openOrders`, `order`, `myTrades`,
+`exchangeInfo`, `ticker24hr`, `klines`, `POST listenKey` (spot user
+data stream). Responses are `no-store, private`, rate-limited, and
+never expose the key, secret or signature. Public market data and all
+signals stay on the fast public REST/WebSocket feed — a key does not
+make public prices any fresher. Nothing on the public website changes.
+
 ## Deploy
 
-Static site (`vercel.json`, output directory `.`). Deploy only when the
-owner approves.
+Static site + serverless functions (`vercel.json`, output directory `.`).
+Deploy only when the owner approves.

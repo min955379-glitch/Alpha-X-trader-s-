@@ -200,6 +200,28 @@ function memoInd(fn) {
 }
 uptrend = memoInd(uptrend); downtrend = memoInd(downtrend);
 v1State = memoInd(v1State); rsiOf = memoInd(rsiOf);
+/* Same memo for the pure candle-structure helpers (order blocks, FVG,
+   swing pivots): they depend only on the candle array, so caching by
+   array identity + forming-candle fingerprint returns identical
+   results without rescanning history on every live tick. */
+function memoIndKey(fn, keyOf) {
+  return function (candles, arg) {
+    if (!_indMemo || !candles || !candles.length) return fn(candles, arg);
+    var last = candles[candles.length - 1];
+    var m = _indMemo.get(candles);
+    if (!m) { m = {}; _indMemo.set(candles, m); }
+    var k = fn.name + "|" + (keyOf ? keyOf(arg) : "");
+    var hit = m[k];
+    if (hit && hit.len === candles.length && hit.t === last.t && hit.c === last.c && hit.h === last.h && hit.l === last.l) return hit.val;
+    var val = fn(candles, arg);
+    m[k] = { len: candles.length, t: last.t, c: last.c, h: last.h, l: last.l, val: val };
+    return val;
+  };
+}
+findOrderBlock = memoInd(findOrderBlock);
+findFVG = memoInd(findFVG);
+swingLows = memoIndKey(swingLows, function (look) { return look || 3; });
+swingHighs = memoIndKey(swingHighs, function (look) { return look || 3; });
 function chk(label, ok, detail) { return { label: label, ok: !!ok, detail: detail || "" }; }
 function stageOf(checks) {
   var ok = checks.filter(function (c) { return c.ok; }).length, n = checks.length;
@@ -511,7 +533,7 @@ var state = {
   universe: new Set(), tickers: new Map(), candles: new Map(),
   results: {}, signals: [], seenConfirmed: new Set(), stageSince: new Map(),
   lastCheck: 0, lastData: 0, bootstrapTs: 0, lastBootstrapFetch: 0, bootstrapEtag: "", wsOn: false, booted: false, initialScanDone: false,
-  heatZone: "all", heatScope: "all", scanScope: "all", coinScope: "all", heatShowAll: false, heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage", methodLimit: 30,
+  heatZone: "all", heatScope: "all", scanScope: "all", coinScope: "all", heatRsi: new Map(), methodTab: "confirmed", methodFilter: "", methodSort: "stage", methodLimit: 30,
   alertsOn: false, popupsOn: true, moreBannerShown: false, moreBannerDone: false, moreBannerUntil: Date.now() + 45000, moreQueued: 0, candleQueue: [], candleBusy: 0, deepCount: 0, dirty: new Set(), scanTimer: null, apiMode: false, started: false,
   chartStreams: [], chartRaf: 0, lastChartPrice: 0, signalToasts: [], toastSeq: 0,
   book: { sym: "", bid: 0, ask: 0, ts: 0 }, aggAt: new Map(), aggSeq: new Map(), lastAgg: 0,
@@ -1211,31 +1233,62 @@ function coinData(sym, rank, universe) {
   ["15m", "30m", "1h", "4h", "1d"].forEach(function (tf) { candles[tf] = state.candles.get(sym + "|" + tf) || []; });
   return { sym: sym, price: t.price || 0, change: t.change || 0, open: t.open || 0, quoteVol: t.quoteVol || 0, candles: candles, rank: rank, universe: universe };
 }
+/* Same coin data but with the live forming candle removed from every
+   timeframe (closed candles only). Used to tell whether a setup that
+   is first observed mid-session already existed before the forming
+   candle (old setup: baseline, never a "new" notification) or formed
+   on the forming candle itself (genuinely new). Never mutates state. */
+function truncatedCoinData(sym, rank, universe) {
+  var d = coinData(sym, rank, universe);
+  ["15m", "30m", "1h", "4h", "1d"].forEach(function (tf) {
+    if (d.candles[tf] && d.candles[tf].length > 1) d.candles[tf] = d.candles[tf].slice(0, -1);
+  });
+  return d;
+}
 function deepSymbols() { return refreshRanks().deep; }
 function halalCount() { var n = 0; state.universe.forEach(function (s) { if (HALAL_SET[base(s)]) n++; }); return n; }
 /* Confirmed BUY fires the tick the checklist completes (live candle).
    EARLY "BUY forming" fires once when a coin first becomes Ready
    (one tick missing), deduped 15 min per coin+method and capped so
    the bell never floods. Early is labelled not-confirmed. */
-function maybeSignal(m, sym, r, stage, prevStage, price, now) {
+/* First-observation check: true only when this coin+method has never
+   been observed this session AND the setup did not already exist on
+   the closed candles (i.e. it formed on the live forming candle).
+   An old setup first seen mid-session returns false, so it is
+   baselined silently instead of being presented as a new signal. */
+function firstObsFresh(m, sym, stage, prevStage, gainRank) {
+  if (prevStage || !state.initialScanDone) return false;
+  if (stage !== "confirmed" && stage !== "ready") return false;
+  var trStage = stageOfResult(evalMethod(m.id, truncatedCoinData(sym, gainRank[sym], state.universe.size)));
+  return trStage !== "confirmed" && trStage !== "ready";
+}
+function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
   var key = m.id + "|" + sym;
   /* Stale setup: never a new BUY notification, never in signals list.
-     Initial scan also never notifies (initialScanDone guard below). */
+     Initial scan also never notifies (initialScanDone guard below).
+     First observation of a coin+method this session is a baseline: it
+     notifies only when the setup formed on the live forming candle
+     (firstFresh, checked by the caller on closed candles), so a
+     coin entering the scan pool with an old setup is never presented
+     as a new signal. */
   if (r && r.fresh === false) { state.seenConfirmed.delete(key); return; }
   if (stage === "confirmed" && !state.seenConfirmed.has(key)) {
     state.seenConfirmed.add(key);
     state.signals.unshift({ sym: sym, side: "BUY", method: m.name, methodId: m.id, time: now, price: price,
       setupAt: r ? r.setupAt : null, fresh: r ? r.fresh : null });
-    if (state.initialScanDone) notifySignal(sym, "BUY", m.name, price, "confirmed", r ? r.setupAt : null);
+    if (state.initialScanDone && (!prevStage || firstFresh)) {
+      notifySignal(sym, "BUY", m.name, price, "confirmed", r ? r.setupAt : null, r ? r.fresh : null);
+    }
   }
   if (stage !== "confirmed") state.seenConfirmed.delete(key);
-  if (stage === "ready" && state.initialScanDone && prevStage !== "ready" && prevStage !== "confirmed") {
+  if (stage === "ready" && state.initialScanDone && prevStage !== "ready" && prevStage !== "confirmed" &&
+      (!prevStage || firstFresh)) {
     var last = state.earlyAlertAt.get(key) || 0;
     state.earlyAlertTimes = state.earlyAlertTimes.filter(function (t) { return now - t < 600000; });
     if (now - last >= 900000 && state.earlyAlertTimes.length < 4) {
       state.earlyAlertAt.set(key, now);
       state.earlyAlertTimes.push(now);
-      notifySignal(sym, "BUY", m.name, price, "early", r ? r.setupAt : null);
+      notifySignal(sym, "BUY", m.name, price, "early", r ? r.setupAt : null, r ? r.fresh : null);
     }
   }
 }
@@ -1263,7 +1316,7 @@ function runScan() {
         invalidation: r.invalidation || null, early: !!r.early,
         ok: r.checks.filter(function (c) { return c.ok; }).length, total: r.checks.length,
         price: d.price, change: d.change, quoteVol: d.quoteVol, since: state.stageSince.get(key).since });
-      maybeSignal(m, sym, r, stage, prevStage, d.price, now);
+      maybeSignal(m, sym, r, stage, prevStage, d.price, now, firstObsFresh(m, sym, stage, prevStage, gainRank));
     });
     rows.sort(function (a, b) { return b.ok - a.ok || (b.fresh ? 1 : 0) - (a.fresh ? 1 : 0) || b.quoteVol - a.quoteVol; });
     state.results[m.id] = rows;
@@ -1296,7 +1349,7 @@ function runScanDirty() {
         invalidation: r.invalidation || null, early: !!r.early,
         ok: r.checks.filter(function (c) { return c.ok; }).length, total: r.checks.length,
         price: d.price, change: d.change, quoteVol: d.quoteVol, since: state.stageSince.get(key).since });
-      maybeSignal(m, sym, r, stage, prevStage, d.price, now);
+      maybeSignal(m, sym, r, stage, prevStage, d.price, now, firstObsFresh(m, sym, stage, prevStage, gainRank));
     });
     rows.sort(function (a, b) { return b.ok - a.ok || (b.fresh ? 1 : 0) - (a.fresh ? 1 : 0) || b.quoteVol - a.quoteVol; });
     state.results[m.id] = rows;
@@ -1382,7 +1435,7 @@ function loadSnapshot() {
   try {
     var raw = localStorage.getItem("alpha-allhalal-v2"); if (!raw) return null;
     var p = JSON.parse(raw);
-    if (!p || Date.now() - (p.ts || 0) > 6 * 3600 * 1000) return null;
+    if (!p || Date.now() - (p.ts || 0) > 10 * 60000) return null;
     return p;
   } catch (e) { return null; }
 }
@@ -1579,6 +1632,10 @@ function loadNotifications() {
       state.notifications = rows.filter(function (n) {
         return n && n.sym && n.side === "BUY" && n.method && n.time;
       }).slice(0, 100);
+      /* History from previous visits is never "new": loaded entries
+         are marked read so the bell badge only counts this session's
+         fresh notifications. */
+      state.notifications.forEach(function (n) { n.read = true; });
       state.notifSeq = state.notifications.reduce(function (m, n) { return Math.max(m, n.id || 0); }, 0);
     }
   } catch (e) { state.notifications = []; }
@@ -1706,9 +1763,10 @@ function clearNotifications() {
   renderNotifPanel();
   renderBell();
 }
-function notifySignal(sym, side, method, price, kind, setupAt) {
+function notifySignal(sym, side, method, price, kind, setupAt, fresh) {
   if (side !== "BUY") return; /* spot only: no short signals, ever */
   if (!notifAllowed(sym)) return; /* halal toggle: non-halal suppressed */
+  if (fresh === false) return; /* stale setup: never presented as new */
   kind = kind === "early" ? "early" : "confirmed";
   var key = sym + "|" + method + "|BUY|" + kind;
   var now = Date.now();
@@ -1718,7 +1776,7 @@ function notifySignal(sym, side, method, price, kind, setupAt) {
   if (!dupe) {
     if (state.popupsOn) {
     var toast = { id: ++state.toastSeq, key: key, sym: sym, side: "BUY", kind: kind, method: method,
-      price: price, time: now, setupAt: setupAt || null, fresh: true, remaining: toastTtl(), paused: false, timer: null, armedAt: now };
+      price: price, time: now, setupAt: setupAt || null, fresh: fresh !== false, remaining: toastTtl(), paused: false, timer: null, armedAt: now };
     if (toastLimit() === 1) {
       /* single slot: newest replaces previous popup */
       if (state.signalToasts.length && moreBannerAllowed()) state.moreQueued++;
@@ -1740,7 +1798,7 @@ function notifySignal(sym, side, method, price, kind, setupAt) {
     var _row = _m ? (state.results[_m.id] || []).filter(function (r) { return r.sym === sym; })[0] : null;
     var _t = state.tickers.get(sym), _h = state.heatRsi.get(sym);
     state.notifications.unshift({ id: ++state.notifSeq, key: key, sym: sym, side: "BUY", kind: kind,
-      method: method, price: price, time: now, setupAt: setupAt || null, fresh: true, read: state.notifPanelOpen,
+      method: method, price: price, time: now, setupAt: setupAt || null, fresh: fresh !== false, read: state.notifPanelOpen,
       ok: _row ? _row.ok : null, total: _row ? _row.total : null,
       quoteVol: _row ? _row.quoteVol : (_t ? _t.quoteVol : null),
       rsi: _h ? _h.rsi : null });
@@ -1904,7 +1962,7 @@ function viewOverview() {
   var zone = ZONES.filter(function (z) { return z.id === state.heatZone; })[0] || ZONES[0];
   var zoneCount = function (z) { return z.id === "all" ? heat.length : heat.filter(function (h) { return z.test(h.rsi); }).length; };
   var filtered = heat.filter(function (h) { return zone.test(h.rsi); });
-  var shown = state.heatShowAll ? filtered : filtered.slice(0, 54);
+  var shown = filtered.slice(0, 10); /* Overview shows a maximum of 10 coins */
   var tiles = shown.map(function (h) {
     var z = h.rsi < 20 ? "z0" : h.rsi < 30 ? "z1" : h.rsi < 40 ? "z2" : h.rsi < 50 ? "z3" : h.rsi < 60 ? "z4" : h.rsi < 70 ? "z5" : "z6";
     var arrow = h.prev !== null && h.rsi > h.prev ? "▲" : h.prev !== null && h.rsi < h.prev ? "▼" : "■";
@@ -1924,7 +1982,7 @@ function viewOverview() {
     var cur = (state.tickers.get(sg.sym) || {}).price || sg.price;
     return "<tr><td data-label='Coin'><a href='#coin/" + sg.sym + "'><b>" + esc(base(sg.sym)) + "/USDT</b></a></td>" +
       "<td data-label='Side'><span class='badge badge-buy'>BUY</span></td>" +
-      "<td data-label='Method'>" + esc(sg.method) + "</td><td data-label='When'>" + ago(sg.time) +
+      "<td data-label='Method'>" + esc(sg.method) + "</td><td data-label='When'>" + ago(sg.setupAt || sg.time) +
       (sg.setupAt ? "<br><span class='muted small'>" + esc(fmtSetup(sg.setupAt, sg.fresh !== false)) + "</span>" : "") + "</td><td data-label='Signal price' class='num'>" + fmtPrice(sg.price) + "</td>" +
       "<td data-label='Since' class='num " + (cur >= sg.price ? "pos" : "neg") + "'>" + pct(cur, sg.price) + "</td></tr>";
   }).join("");
@@ -1946,8 +2004,7 @@ function viewOverview() {
     scopeButtons("heat", state.heatScope, heatAll.length, halalCount()) +
     (heat.length ? "<div class='zone-bar' role='group' aria-label='RSI zones'>" + zoneBar + "</div>" : "") +
     "<div class='chips'>" + zoneChips + "</div>" +
-    (tiles ? "<div class='heat'>" + tiles + "</div>" +
-      (filtered.length > shown.length ? "<button type='button' class='show-all' id='heat-show-all'>Show all " + filtered.length + " coins</button>" : "")
+    (tiles ? "<div class='heat'>" + tiles + "</div>"
       : "<div class='empty'>Loading market data\u2026</div>") + "</section>" +
     "<div class='section-head'><h2>Scanner zones</h2><a class='muted' href='#scanners'>All scanners</a></div>" +
     "<div class='grid zone-grid'>" + METHODS.slice(0, 4).map(zoneCard).join("") + "</div>" +
@@ -2815,16 +2872,14 @@ function bindView(r) {
     });
   });
   document.querySelectorAll("[data-heat-scope]").forEach(function (b) {
-    b.addEventListener("click", function () { setCoinScope(b.getAttribute("data-heat-scope")); state.heatShowAll = false; render(true); });
+    b.addEventListener("click", function () { setCoinScope(b.getAttribute("data-heat-scope")); render(true); });
   });
   document.querySelectorAll("[data-scan-scope]").forEach(function (b) {
     b.addEventListener("click", function () { setCoinScope(b.getAttribute("data-scan-scope")); state.methodLimit = 30; render(true); });
   });
   document.querySelectorAll("[data-zone]").forEach(function (b) {
-    b.addEventListener("click", function () { state.heatZone = b.getAttribute("data-zone"); state.heatShowAll = false; render(true); });
+    b.addEventListener("click", function () { state.heatZone = b.getAttribute("data-zone"); render(true); });
   });
-  var showAll = document.getElementById("heat-show-all");
-  if (showAll) showAll.addEventListener("click", function () { state.heatShowAll = true; render(true); });
   document.querySelectorAll("[data-tab]").forEach(function (b) {
     b.addEventListener("click", function () { state.methodTab = b.getAttribute("data-tab"); state.methodLimit = 30; render(true); });
   });
