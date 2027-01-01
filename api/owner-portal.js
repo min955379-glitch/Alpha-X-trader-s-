@@ -75,8 +75,10 @@ function csrfOk(req, body) {
   if (site && site !== "same-origin" && site !== "none") return false;
   var origin = (req.headers && (req.headers.origin || req.headers.referer)) || "";
   var hosts = [String((req.headers && req.headers.host) || ""),
-    String((req.headers && req.headers["x-forwarded-host"]) || "").split(",")[0].trim()];
-  if (origin && (hosts[0] || hosts[1])) {
+    String((req.headers && req.headers["x-forwarded-host"]) || "").split(",")[0].trim(),
+    String(process.env.VERCEL_URL || ""), String(process.env.VERCEL_BRANCH_URL || ""),
+    String(process.env.VERCEL_PROJECT_PRODUCTION_URL || "")];
+  if (origin && site !== "same-origin") {
     try { if (hosts.indexOf(new URL(origin).host) < 0) return false; } catch (e) { return false; }
   }
   if (body.action && body.action !== "login" && body.action !== "logout")
