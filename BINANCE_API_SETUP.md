@@ -10,7 +10,8 @@ Hand this guide to another agent. **Never paste any secret value into chat, code
   - `BINANCE_API_SECRET`
 - **Environments:** tick **Production** and **Preview**
 - **Binance key permissions:** **"Enable Reading" ONLY**. Do **not** enable Enable Trading, Enable Margin, Enable Futures, or Enable Withdrawals. Spot only.
-- **Server region:** `sin1` (Singapore) — already set in `vercel.json`. Reason: Binance blocks Vercel's default US region `iad1` (HTTP 451 on `api.binance.com`), while `sin1` is Binance-accessible and free on Hobby. Do not change back to `iad1`.
+- **Server region:** `sin1` (Singapore) — already set in `vercel.json`. Reason: Binance blocks Vercel's default US region `iad1` (HTTP 451 on `api.binance.com`), while `sin1` is a free single region on Hobby. Do not change back to `iad1`.
+- **GeoIP caveat:** some cloud providers' Singapore outbound IPs are misclassified as US by Binance and still get 451. Always run the `/api/health?probe=binance` check below. If `spotBlocked` is `true`, change `"regions": ["sin1"]` in `vercel.json` to `["bom1"]` (Mumbai) or `["dub1"]` (Dublin), commit, push to this branch, and re-run the probe. This stays free on Hobby.
 
 ## Click-by-click in Vercel
 
