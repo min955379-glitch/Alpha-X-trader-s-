@@ -1688,10 +1688,20 @@ function notifScore(n, now) {
   return score;
 }
 function rankedNotifications() {
-  var now = Date.now();
+  /* Client 1 Jan: newest on top, always. Best badge still marks
+     the strongest signal wherever it sits in the list. */
   return state.notifications.filter(function (n) { return notifAllowed(n.sym); }).sort(function (a, b) {
-    return notifScore(b, now) - notifScore(a, now) || b.time - a.time;
+    return b.time - a.time || (b.id || 0) - (a.id || 0);
   });
+}
+function bestNotificationId() {
+  var now = Date.now(), best = null, bestScore = -Infinity;
+  state.notifications.forEach(function (n) {
+    if (!notifAllowed(n.sym) || n.kind === "early") return;
+    var sc = notifScore(n, now);
+    if (sc > bestScore) { bestScore = sc; best = n.id; }
+  });
+  return best;
 }
 function renderNotifPanel() {
   var panel = document.getElementById("notif-panel");
@@ -1720,7 +1730,7 @@ function renderNotifPanel() {
   }
   list.innerHTML = rankedNotifications().map(function (n, idx) {
     var early = n.kind === "early";
-    var best = idx === 0 && !early ? "<span class='notif-best'>Best</span>" : "";
+    var best = n.id === bestNotificationId() && !early ? "<span class='notif-best'>Best</span>" : "";
     return "<div class='notif-item" + (early ? " early" : "") + (n.read ? "" : " unread") +
       "' data-notif-id='" + n.id + "'><b>" + esc(base(n.sym)) + (early ? " BUY forming \u2014 EARLY (not confirmed)" : " BUY") + best + "</b>" +
       "<span class='signal-toast-meta'>" + esc(n.method) + " \u00b7 " + fmtPrice(n.price) +
@@ -2198,7 +2208,7 @@ function viewCoin(sym, methodId) {
     }
     return "<h3 style='margin-top:14px'>" + esc(m.name) + " <span class='muted small'>(" + esc(m.tf) + ") \u2014 " + stageLabel(row) + "</span></h3>" + coinRow(row, m.id);
   }).join("");
-  var history = state.signals.filter(function (s) { return s.sym === sym; }).map(function (s) {
+  var history = state.signals.filter(function (s) { return s.sym === sym; }).sort(function (a, b) { return b.time - a.time; }).map(function (s) {
     return "<tr><td>" + esc(s.method) + "</td><td><span class='badge badge-buy'>BUY</span></td><td>" + ago(s.time) +
       (s.setupAt ? "<br><span class='muted small'>" + esc(fmtSetup(s.setupAt, s.fresh !== false)) + "</span>" : "") +
       "</td><td class='num'>" + fmtPrice(s.price) + "</td></tr>";
@@ -2209,6 +2219,9 @@ function viewCoin(sym, methodId) {
     "<p class='muted'>24h volume $" + fmtVol(t.quoteVol) + " · 1H RSI " + fix1(r.now) + " · Checked " + ago(state.lastCheck) + "</p>" +
     "<p class='muted small'>" + (HALAL_CONFIRMED[base(sym)] ? "Halal-screened: confirmed by multiple screening sources. Screening research, not a fatwa." : HALAL_SET[base(sym)] ? "Halal-screened: single-source listing, scholars differ. Screening research, not a fatwa." : "Not in the halal-screened list.") + "</p>" +
     "<section class='panel' style='margin-top:18px'><h2>Checklists</h2>" + methodHtml + "</section>" +
+    "<section class='panel' style='margin-top:18px'><h2>Signal history (this session)</h2>" +
+    (history ? "<div class='table-wrap'><table><thead><tr><th>Method</th><th>Side</th><th>When</th><th class='num'>Price</th></tr></thead><tbody>" + history + "</tbody></table></div>"
+             : "<div class='empty'>No confirmed signal for this coin in this session yet.</div>") + "</section>" +
     "<h2 style='margin-top:22px'>Chart</h2>" +
     "<div class='chips'>" + tfs + "</div>" +
     (candles.length ? "<div class='chart-wrap' id='chart-wrap'>" +
@@ -2218,10 +2231,7 @@ function viewCoin(sym, methodId) {
       "<button type='button' class='chart-fs-btn' id='chart-fs-btn' title='Full screen' aria-label='Full screen' aria-pressed='false'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M8 3H5a2 2 0 0 0-2 2v3'/><path d='M16 3h3a2 2 0 0 1 2 2v3'/><path d='M8 21H5a2 2 0 0 1-2-2v-3'/><path d='M16 21h3a2 2 0 0 0 2-2v-3'/></svg><span class='chart-fs-label'>Full screen</span></button>" +
       "<button type='button' class='chart-fs-close' id='chart-fs-close' title='Exit full screen' aria-label='Exit full screen' hidden><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><path d='M18 6 6 18'/><path d='m6 6 12 12'/></svg></button>" +
       "</div></div>"
-                    : "<div class='empty'>Candles for " + coinTf.toUpperCase() + " are loading\u2026</div>") +
-    "<section class='panel'><h2>Signal history (this session)</h2>" +
-    (history ? "<div class='table-wrap'><table><thead><tr><th>Method</th><th>Side</th><th>When</th><th class='num'>Price</th></tr></thead><tbody>" + history + "</tbody></table></div>"
-             : "<div class='empty'>No confirmed signal for this coin in this session yet.</div>") + "</section>";
+                    : "<div class='empty'>Candles for " + coinTf.toUpperCase() + " are loading\u2026</div>");
 }
 var chartView = { sym: "", tf: "", count: 90, offset: 0, hover: -1, priceScale: 1 };
 /* ---------- chart fullscreen (native API + CSS fallback) ---------- */
@@ -2343,9 +2353,11 @@ function drawChart(sym) {
       lows.push(Math.max(c.l, Math.min(c.o, c.c) / 1.5));
       if ((c.v || 0) > vmax) vmax = c.v || 0;
     });
-    highs.sort(function (a, b) { return a - b; }); lows.sort(function (a, b) { return a - b; });
-    var hi = highs[Math.min(highs.length - 1, Math.floor(highs.length * 0.98))];
-    var lo = lows[Math.max(0, Math.ceil(lows.length * 0.02) - 1)];
+    /* Full visible range: percentile clipping cut real wicks off
+       the top/bottom and made candles look wrongly drawn. Wicks are
+       already sanitised above (capped at 1.5x body). */
+    var hi = Math.max.apply(null, highs);
+    var lo = Math.min.apply(null, lows);
     var lastBody = candles[candles.length - 1];
     hi = Math.max(hi, lastBody.o, lastBody.c); lo = Math.min(lo, lastBody.o, lastBody.c);
     if (!(hi > lo)) { hi = lo * 1.01 + 1e-12; }
@@ -2440,9 +2452,11 @@ function drawChart(sym) {
       var x = xOf(i); if (x < -step || x > plotW + step) return;
       var up = c.c >= c.o, col = up ? "#2ee6a6" : "#ff5d6c";
       ctx.strokeStyle = col; ctx.fillStyle = col;
-      ctx.beginPath(); ctx.moveTo(x, y(c.h)); ctx.lineTo(x, y(c.l)); ctx.stroke();
+      ctx.lineWidth = Math.max(1, Math.min(2, bw / 4));
+      ctx.beginPath(); ctx.moveTo(x, Math.max(0, y(c.h))); ctx.lineTo(x, Math.min(plotH, y(c.l))); ctx.stroke();
+      ctx.lineWidth = 1;
       var top = y(Math.max(c.o, c.c)), bot = y(Math.min(c.o, c.c));
-      ctx.fillRect(x - bw / 2, top, bw, Math.max(1.4, bot - top));
+      ctx.fillRect(Math.round(x - bw / 2), Math.round(top), Math.max(1, Math.round(bw)), Math.max(1.4, Math.round(bot) - Math.round(top)));
     });
     ctx.restore();
     /* RSI pane */
@@ -2589,6 +2603,10 @@ function drawChart(sym) {
   function resetView() {
     chartView._tCount = Math.min(cv.clientWidth < 560 ? 64 : 92, all.length);
     chartView._tOffset = 0; chartView.priceScale = 1; chartView._vel = 0; hideTip(); animate();
+  }
+  if (window.ResizeObserver && !cv._ro) {
+    cv._ro = new ResizeObserver(function () { if (cv._api) cv._api.requestPaint(); });
+    cv._ro.observe(cv);
   }
   cv._api = { sym: sym, tf: coinTf, paint: paint, requestPaint: requestPaint, showTip: showTip, hideTip: hideTip, zoomAt: zoomAt, resetView: resetView, animate: animate, all: function () { return all; } };
   paint();
