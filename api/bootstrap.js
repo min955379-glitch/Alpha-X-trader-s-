@@ -14,7 +14,9 @@ function isHalalBase(b) { return !!HALAL_SET[b]; }
 var TFS = [["15m",100,900000],["30m",100,1800000],["1h",220,3600000],["4h",140,14400000],["1d",220,86400000]];
 var BASES = ["https://data-api.binance.vision","https://api.binance.com","https://api1.binance.com","https://api2.binance.com","https://api3.binance.com","https://api4.binance.com"];
 var baseIdx = 0; /* remembered working mirror, rotates on failure */
-var cache = { ts: 0, payload: null, building: null };
+var cache = { ts: 0, payload: null, building: null, body: null, gz: null, etag: "" };
+var zlib = require("zlib");
+function setCache(p){ cache.payload=p; cache.ts=Date.now(); cache.body=JSON.stringify(p); try{cache.gz=zlib.gzipSync(cache.body,{level:9});}catch(e){cache.gz=null;} cache.etag='"'+p.ts+"-"+p.count+"-"+p.deepCount+'"'; return p; }
 function pnum(v, prec) { var n = parseFloat(v); return isFinite(n) ? Number(n.toPrecision(prec)) : 0; }
 async function fetchJson(path) {
   var lastErr = null;
@@ -102,21 +104,25 @@ async function build() {
 }
 async function getPayload() {
   var now = Date.now();
-  if (cache.payload && now - cache.ts < 15000) return cache.payload;
-  if (cache.payload && now - cache.ts < 60000) { /* serve briefly stale, rebuild in background */
-    if (!cache.building) cache.building = build().then(function(p){ cache.payload=p; cache.ts=Date.now(); cache.building=null; })
+  if (cache.payload && now - cache.ts < 20000) return cache.payload;
+  if (cache.payload && now - cache.ts < 300000) { /* serve stale instantly, rebuild in background */
+    if (!cache.building) cache.building = build().then(function(p){ setCache(p); cache.building=null; })
       .catch(function(){ cache.building=null; });
     return cache.payload;
   }
-  if (!cache.building) cache.building = build().then(function(p){ cache.payload=p; cache.ts=Date.now(); cache.building=null; return p; })
+  if (!cache.building) cache.building = build().then(function(p){ setCache(p); cache.building=null; return p; })
+    .catch(function(e){ cache.building=null; if (cache.payload) return cache.payload; throw e; })
     .catch(function(e){ cache.building=null; throw e; });
   return cache.building;
 }
 module.exports = async function handler(req, res) {
   try {
     var payload = await getPayload();
-    var etag = '"' + payload.ts + "-" + payload.count + "-" + payload.deepCount + '"';
-    res.setHeader("Cache-Control", "public, s-maxage=15, stale-while-revalidate=60");
+    var etag = cache.etag || ('"' + payload.ts + "-" + payload.count + "-" + payload.deepCount + '"');
+    res.setHeader("Cache-Control", "public, s-maxage=30, stale-while-revalidate=300");
+    res.setHeader("Vercel-CDN-Cache-Control", "public, s-maxage=30, stale-while-revalidate=300");
+    res.setHeader("CDN-Cache-Control", "public, s-maxage=30, stale-while-revalidate=300");
+    res.setHeader("Vary", "Accept-Encoding");
     res.setHeader("ETag", etag);
     var inm = req.headers && req.headers["if-none-match"];
     if (inm && String(inm).replace(/^W\//, "") === etag) {
@@ -126,7 +132,9 @@ module.exports = async function handler(req, res) {
     }
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.statusCode = 200;
-    res.end(JSON.stringify(payload));
+    var ae = String((req.headers && req.headers["accept-encoding"]) || "");
+    if (cache.gz && /gzip/.test(ae)) { res.setHeader("Content-Encoding", "gzip"); res.end(cache.gz); }
+    else res.end(cache.body || JSON.stringify(payload));
   } catch (e) {
     res.setHeader("Cache-Control", "no-store");
     res.statusCode = 502;

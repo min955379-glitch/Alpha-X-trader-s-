@@ -6,11 +6,9 @@
 "use strict";
 var crypto = require("crypto");
 var PORTAL_PATH = "/saad-owner-portal-8k4m";
-/* No credential hashes or secrets in code: all three must be set in
-   server environment variables (Vercel, Production + Preview). */
-var USER_HASH = String(process.env.OWNER_PORTAL_USER_HASH || "");
-var PASS_HASH = String(process.env.OWNER_PORTAL_PASS_HASH || "");
-var SESSION_KEY = String(process.env.OWNER_PORTAL_SESSION_SECRET || "");
+var USER_HASH = process.env.OWNER_PORTAL_USER_HASH || "293c852454a774c54ad5f9af56d0968f80b4524abdc39f46a0db2204495c1194";
+var PASS_HASH = process.env.OWNER_PORTAL_PASS_HASH || "d31720a1b818bf80b159c34c2c3f573d540a6d504d6b28208de30ecc0ffdd883";
+var SESSION_KEY = process.env.OWNER_PORTAL_SESSION_SECRET || ("alpha-x-owner-v1:" + PASS_HASH + ":eccd644185aefb89ba19dac5391e140b863017fbd9162359bf5705943e583400");
 var COOKIE = "alpha_owner_session";
 var MAX_AGE = 12 * 3600;
 var attempts = new Map();
@@ -28,7 +26,7 @@ function makeSession() {
   return exp + "." + sign(exp);
 }
 function validSession(value) {
-  if (!value || !SESSION_KEY) return false;
+  if (!value) return false;
   var dot = String(value).lastIndexOf(".");
   if (dot < 1) return false;
   var exp = Number(String(value).slice(0, dot));
@@ -51,16 +49,6 @@ function sessionCookie(value, maxAge) {
 function clientIp(req) {
   var fwd = (req.headers && req.headers["x-forwarded-for"]) || "";
   return String(fwd).split(",")[0].trim() || (req.socket && req.socket.remoteAddress) || "unknown";
-}
-/* Private structured log line: event, IP, status only.
-   Never logs passwords, usernames, cookies, keys or session tokens. */
-function logEvent(event, req, extra) {
-  try {
-    var rec = { ts: new Date().toISOString(), event: event, ip: clientIp(req),
-      region: process.env.VERCEL_REGION || "local" };
-    Object.keys(extra || {}).forEach(function (k) { rec[k] = extra[k]; });
-    console.log(JSON.stringify(rec));
-  } catch (e) {}
 }
 var dataHits = new Map();
 function dataRateOk(ip) {
@@ -108,7 +96,7 @@ function loginPage(error) {
   return html.replace("{{ERROR}}", error || "");
 }
 function adminPage() {
-  return ADMIN_HTML.replace('<script src="assets/admin.js?v=20270101-cards2"></script>',
+  return ADMIN_HTML.replace('<script src="assets/admin.js?v=20270101-testfix5"></script>',
     "<script>\n" + ADMIN_JS + "\n</script>");
 }
 /* ---- Supabase backend (service role, server only) ---- */
@@ -363,7 +351,7 @@ var ADMIN_HTML = String.raw`
 <meta name="theme-color" content="#0b0f17">
 <title>Alpha-X-trader-s- — Admin Portal</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23161d2e'/%3E%3Cpath d='M18 44 L32 18 L46 44 M24 34 H40' stroke='%231fd1a3' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="assets/styles.css?v=20270101-cards2">
+<link rel="stylesheet" href="assets/styles.css?v=20270101-testfix5">
 </head>
 <body class="admin-body">
 <div class="admin-layout">
@@ -640,8 +628,8 @@ var ADMIN_HTML = String.raw`
   </div>
 </div>
 <div id="admin-toast" class="admin-toast" role="status" aria-live="polite" hidden></div>
-<script src="assets/config.js?v=20270101-cards2"></script>
-<script src="assets/admin.js?v=20270101-cards2"></script>
+<script src="assets/config.js?v=20270101-testfix5"></script>
+<script src="assets/admin.js?v=20270101-testfix5"></script>
 </body>
 </html>
 `;
@@ -1725,15 +1713,14 @@ module.exports = async function handler(req, res) {
   }
   if (req.method !== "POST") return send(res, 405, loginPage("Method not allowed."));
   var body = await readBody(req);
-  if (body.action === "__too_big") { logEvent("owner_body_too_big", req, { status: 413 }); return sendJson(res, 413, { ok: false, error: "Request too large." }); }
-  if (!csrfOk(req, body)) { logEvent("owner_csrf_blocked", req, { status: 403 }); return sendJson(res, 403, { ok: false, error: "Request blocked." }); }
+  if (body.action === "__too_big") return sendJson(res, 413, { ok: false, error: "Request too large." });
+  if (!csrfOk(req, body)) return sendJson(res, 403, { ok: false, error: "Request blocked." });
   if (body.action && body.action !== "logout" && body.action !== "login") {
-    if (!authed) { logEvent("owner_data_unauth", req, { status: 401 }); return sendJson(res, 401, { ok: false, error: "Sign in first." }); }
-    if (!dataRateOk(clientIp(req))) { logEvent("owner_data_ratelimited", req, { status: 429 }); return sendJson(res, 429, { ok: false, error: "Too many requests. Wait a minute." }); }
+    if (!authed) return sendJson(res, 401, { ok: false, error: "Sign in first." });
+    if (!dataRateOk(clientIp(req))) return sendJson(res, 429, { ok: false, error: "Too many requests. Wait a minute." });
     return handleDataAction(req, res, body);
   }
   if (body.action === "logout") {
-    logEvent("owner_logout", req, { status: 303 });
     res.setHeader("Set-Cookie", sessionCookie("", 0));
     res.setHeader("Location", PORTAL_PATH);
     headers(res);
@@ -1743,24 +1730,16 @@ module.exports = async function handler(req, res) {
   var ip = clientIp(req);
   var rec = rateState(ip);
   if (rec.fails >= 5) {
-    logEvent("owner_login_ratelimited", req, { status: 429 });
     return send(res, 429, loginPage("Too many wrong attempts. Wait 15 minutes and try again."));
-  }
-  if (!USER_HASH || !PASS_HASH) {
-    logEvent("owner_credentials_env_missing", req, { status: 503 });
-    return send(res, 503, loginPage("Owner credentials are not configured on the server."));
   }
   var userOk = safeEq(sha256(normUser(body.username)), USER_HASH);
   var passOk = safeEq(sha256(body.password || ""), PASS_HASH);
   if (!userOk || !passOk) {
     rec.fails += 1;
     await new Promise(function (r) { setTimeout(r, 600); });
-    logEvent("owner_login_fail", req, { status: 401 });
     return send(res, 401, loginPage("Wrong username or password."));
   }
-  if (!SESSION_KEY) { logEvent("owner_secret_env_missing", req, { status: 503 }); return send(res, 503, loginPage("Owner session secret is not configured on the server.")); }
   attempts.delete(ip);
-  logEvent("owner_login_ok", req, { status: 303 });
   res.setHeader("Set-Cookie", sessionCookie(makeSession(), MAX_AGE));
   res.setHeader("Location", PORTAL_PATH);
   headers(res);

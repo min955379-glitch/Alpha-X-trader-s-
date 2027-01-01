@@ -282,8 +282,13 @@ function evalMethod(id, d) {
   if (id === "v1") {
     var upD = uptrend(d.candles["1d"]), upH = uptrend(c1h), r30 = rsiOf(d.candles["30m"]), v1 = v1State(c1h);
     var cross = r1.now !== null && ((r1.prev !== null && r1.prev < 55 && r1.now >= 55) || (r1.now >= 50 && r1.now <= 55));
-    return { side: "BUY", setupAt: lastT, fresh: liveFresh,
-      staleReason: liveFresh ? "" : "Old candle data — watching only, not a new BUY",
+    var v1CrossAt = null;
+    if (r1.series) for (var vi = r1.series.length - 1; vi > 0; vi--) {
+      if (r1.series[vi] !== null && r1.series[vi-1] !== null && r1.series[vi-1] < 50 && r1.series[vi] >= 50) { v1CrossAt = candleT(c1h[vi]); break; }
+    }
+    var v1Fresh = liveFresh && v1CrossAt !== null && now - v1CrossAt <= 2 * 3600000;
+    return { side: "BUY", setupAt: v1CrossAt || lastT, fresh: v1Fresh,
+      staleReason: v1Fresh ? "" : "No fresh RSI 50 cross (within 2h) — watching only, not a new BUY",
       summary: "1H RSI " + fix1(r1.now) + ", 30m RSI " + fix1(r30.now), checks: [
       chk("1D uptrend", upD.ok, upD.detail),
       chk("1H uptrend", upH.ok, upH.detail),
@@ -398,8 +403,13 @@ function evalMethod(id, d) {
     var sup = supportInfo(c1h, price), r4b = rsiOf(d.candles["4h"]);
     var fade2 = sellingFading(c1h), buyVol = buyingRising(c1h);
     var bull = last1.c > last1.o && (last1.c - last1.o) > (last1.h - last1.l) * 0.4;
-    return { side: "BUY", setupAt: lastT, fresh: liveFresh,
-      staleReason: liveFresh ? "" : "Old candle data — watching only, not a new BUY",
+    var paAt = null;
+    for (var pai = c1h.length - 1; pai >= Math.max(0, c1h.length - 4); pai--) {
+      if (c1h[pai].c > c1h[pai].o && (!sup || c1h[pai].l <= sup.price * 1.03)) { paAt = candleT(c1h[pai]); break; }
+    }
+    var paFresh = liveFresh && paAt !== null && now - paAt <= 3 * 3600000;
+    return { side: "BUY", setupAt: paAt || lastT, fresh: paFresh,
+      staleReason: paFresh ? "" : "No fresh bullish support candle (within 3h) — watching only, not a new BUY",
       summary: "1H RSI " + fix1(r1.now) + (sup ? ", support " + fmtPrice(sup.price) : ""), checks: [
       chk("1H RSI 20–35", r1.now !== null && r1.now >= 20 && r1.now <= 35, "1H RSI now " + fix1(r1.now)),
       chk("RSI moving up", r1.now !== null && r1.prev !== null && r1.now > r1.prev, fix1(r1.prev) + " → " + fix1(r1.now)),
@@ -466,17 +476,19 @@ function evalMethod(id, d) {
     ]};
   }
   if (id === "fvg") {
-    var fvg = findFVG(c1h), highs2 = swingHighs(c1h).filter(function (s) { return !fvg || s.price < fvg.low; });
+    var fvg = findFVG(c1h), highs2 = swingHighs(c1h).filter(function (s) { return fvg && s.i < fvg.i - 2 && s.price < fvg.low; });
     var res = highs2.length ? highs2[highs2.length - 1].price : null;
     var obLow = findOrderBlock(c1h);
     var touchC = null;
-    if (res !== null) for (var ti = c1h.length - 1; ti >= Math.max(0, c1h.length - 12); ti--)
-      if (c1h[ti].l <= res * 1.01) { touchC = c1h[ti]; break; }
+    if (res !== null && fvg) for (var ti = c1h.length - 1; ti > fvg.i; ti--)
+      if (c1h[ti].l <= fvg.high * 1.002 && c1h[ti].c >= fvg.low * 0.995) { touchC = c1h[ti]; break; }
     var setupF = candleT(touchC) || (fvg ? candleT(c1h[fvg.i]) : lastT);
-    var freshF = setupF !== null && now - setupF <= 12 * 3600000;
-    return { side: "BUY", setupAt: setupF, fresh: freshF,
+    var nearGap = !!(fvg && price >= fvg.low * 0.995 && price <= fvg.high * 1.008);
+    var earlyF = !!(fvg && !touchC && price > fvg.high && price <= fvg.high * 1.01 && now - candleT(c1h[fvg.i]) <= 6 * 3600000);
+    var freshF = !!(fvg && touchC && now - setupF <= 2 * 3600000 && nearGap) || earlyF;
+    return { side: "BUY", setupAt: setupF, fresh: freshF, early: earlyF,
       zone: fvg ? { low: fvg.low, high: fvg.high } : null, invalidation: obLow ? obLow.low : null,
-      staleReason: freshF ? "" : "Old FVG setup — watching only, not a new BUY",
+      staleReason: freshF ? "" : "Old/pumped FVG — watching only, not a new BUY",
       summary: fvg ? "FVG " + fmtPrice(fvg.low) + " – " + fmtPrice(fvg.high) : "No bullish FVG found", checks: [
       chk("Bullish FVG on 1H", !!fvg, fvg ? "Gap " + fmtPrice(fvg.low) + " – " + fmtPrice(fvg.high) : "No unfilled 3-candle gap in last 18 1H candles"),
       chk("Resistance below the FVG", res !== null, res !== null ? "Resistance " + fmtPrice(res) : "No swing resistance below gap"),
@@ -509,7 +521,7 @@ function evalMethod(id, d) {
     var bos = priorHigh !== null && price > priorHigh;
     var fvgI = findFVG(c1h), obI = findOrderBlock(c1h);
     var up4 = uptrend(d.candles["4h"]);
-    var setupI = candleT(sweepC) || lastT;
+    var setupI = candleT(sweepC) || (fvgI ? candleT(c1h[fvgI.i]) : (obI ? obI.t : null));
     var freshI = setupI !== null && now - setupI <= 6 * 3600000;
     return { side: "BUY", setupAt: setupI, fresh: freshI,
       zone: obI ? { low: obI.low, high: obI.high } : null, invalidation: obI ? obI.low : null,
@@ -1280,7 +1292,7 @@ function firstObsFresh(m, sym, stage, prevStage, gainRank) {
   return trStage !== "confirmed" && trStage !== "ready";
 }
 function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
-  var key = m.id + "|" + sym;
+  var key = m.id + "|" + sym + "|" + (r && r.setupAt ? Math.floor(r.setupAt / 3600000) : "live");
   /* Stale setup: never a new BUY notification, never in signals list.
      Initial scan also never notifies (initialScanDone guard below).
      First observation of a coin+method this session is a baseline: it
@@ -1288,7 +1300,7 @@ function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
      (firstFresh, checked by the caller on closed candles), so a
      coin entering the scan pool with an old setup is never presented
      as a new signal. */
-  if (r && r.fresh === false) { state.seenConfirmed.delete(key); return; }
+  if (r && r.fresh === false) { return; }
   if (stage === "confirmed" && !state.seenConfirmed.has(key)) {
     state.seenConfirmed.add(key);
     state.signals.unshift({ sym: sym, side: "BUY", method: m.name, methodId: m.id, time: now, price: price,
@@ -1299,7 +1311,6 @@ function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
       notifySignal(sym, "BUY", m.name, price, "confirmed", r ? r.setupAt : null, r ? r.fresh : null);
     }
   }
-  if (stage !== "confirmed") state.seenConfirmed.delete(key);
   if (stage === "ready" && state.initialScanDone && prevStage !== "ready" && prevStage !== "confirmed" &&
       (prevStage || firstFresh)) {
     var last = state.earlyAlertAt.get(key) || 0;
