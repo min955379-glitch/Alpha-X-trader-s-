@@ -1276,7 +1276,7 @@ function loadChartHistory(sym, tf, older) {
     if (!older) state.chartHistLoaded.add(key);
     paintChartHistory(sym, tf);
     if (chartCoinSym() === sym && coinTf === tf) {
-      if (document.getElementById("coin-chart")) drawChart(sym); else render(true);
+      if (document.getElementById("coin-chart")) drawChart(sym); else if (!document.getElementById("tv-chart")) render(true);
     }
     return true;
   }).catch(function () {
@@ -2449,26 +2449,32 @@ function mountTradingView(sym) {
   var host = document.getElementById("tv-chart");
   if (!host || chartMode !== "tv") return;
   var intervals = { "1m": "1", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "D" };
+  var key = sym + "|" + coinTf;
+  /* Idempotent: live re-renders must never destroy a loading/loaded
+     TradingView iframe (that was why the chart stayed blank). */
+  if (host.getAttribute("data-tv-key") === key && host.querySelector("iframe")) return;
+  host.setAttribute("data-tv-key", key);
   host.innerHTML = "";
-  var wrap = document.createElement("div");
-  wrap.className = "tradingview-widget-container";
-  wrap.style.height = "100%"; wrap.style.width = "100%";
-  var inner = document.createElement("div");
-  inner.className = "tradingview-widget-container__widget";
-  inner.style.height = "calc(100% - 32px)"; inner.style.width = "100%";
+  /* Public TradingView Advanced Chart widget: free, no API key, no
+     account. Direct iframe embed (same widget the official script
+     creates) so no third-party script runs on this page. */
+  var cfg = { autosize: true, symbol: "BINANCE:" + sym,
+    interval: intervals[coinTf] || "60", timezone: "Asia/Karachi", theme: "dark",
+    style: "1", locale: "en", allow_symbol_change: false, hide_side_toolbar: false,
+    support_host: "https://www.tradingview.com" };
+  var frame = document.createElement("iframe");
+  frame.src = "https://www.tradingview-widget.com/embed-widget/advanced-chart/?locale=en#" + encodeURIComponent(JSON.stringify(cfg));
+  frame.title = sym + " TradingView chart";
+  frame.style.width = "100%"; frame.style.height = "calc(100% - 32px)";
+  frame.style.border = "0"; frame.style.display = "block";
+  frame.setAttribute("allowfullscreen", "");
+  frame.setAttribute("loading", "eager");
   var copy = document.createElement("div");
   copy.className = "tradingview-widget-copyright";
-  copy.innerHTML = "<a href='https://www.tradingview.com/symbols/" + sym + "/?exchange=BINANCE' rel='noopener nofollow' target='_blank'><span class='blue-text'>" + sym + " chart</span></a> by TradingView";
-  var sc = document.createElement("script");
-  sc.type = "text/javascript"; sc.async = true;
-  sc.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
-  sc.textContent = JSON.stringify({ autosize: true, symbol: "BINANCE:" + sym,
-    interval: intervals[coinTf] || "60", timezone: "Asia/Karachi", theme: "dark",
-    style: "1", locale: "en", allow_symbol_change: false,
-    support_host: "https://www.tradingview.com" });
-  sc.onerror = function () { host.innerHTML = "<div class='empty'>TradingView chart could not load. Use Our Chart above.</div>"; };
-  wrap.appendChild(inner); wrap.appendChild(copy); wrap.appendChild(sc);
-  host.appendChild(wrap);
+  copy.style.height = "32px"; copy.style.display = "flex"; copy.style.alignItems = "center";
+  copy.style.padding = "0 10px"; copy.style.fontSize = "12px";
+  copy.innerHTML = "<a href='https://www.tradingview.com/symbols/" + sym + "/?exchange=BINANCE' rel='noopener nofollow' target='_blank'><span class='blue-text'>" + sym + " chart</span></a>&nbsp;by TradingView";
+  host.appendChild(frame); host.appendChild(copy);
 }
 function viewCoin(sym, methodId) {
   var t = state.tickers.get(sym);
@@ -3145,7 +3151,7 @@ function render(force) {
      DOM (that killed chart hover/focus/tab order every ~2s).
      Redraw the chart in place; hover tip and focus survive. */
   if (!force && r.name === "coin" && key === lastRouteKey &&
-      document.getElementById("coin-chart")) {
+      (document.getElementById("coin-chart") || document.getElementById("tv-chart"))) {
     drawChart(r.arg.toUpperCase());
     updateChartCountdown();
     paintLive();
