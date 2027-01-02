@@ -2445,9 +2445,17 @@ function viewPricing() {
 var coinTf = "1h";
 var chartMode = "tv";
 try { chartMode = localStorage.getItem("alphaChartModeV1") || "tv"; } catch (e) {}
+/* TradingView tickers are ASCII only. Binance lists 2 exotic
+   Chinese-character USDT pairs (e.g. \u725b\u6765USDT) that TradingView
+   does not carry; those coins fall back to our live Binance chart
+   instead of a blank/invalid TradingView widget. */
+function tvSupported(sym) { return /^[A-Z0-9]+$/.test(sym); }
+function tvChartUrl(sym) {
+  return "https://www.tradingview.com/chart/?symbol=" + encodeURIComponent("BINANCE:" + sym);
+}
 function mountTradingView(sym) {
   var host = document.getElementById("tv-chart");
-  if (!host || chartMode !== "tv") return;
+  if (!host || chartMode !== "tv" || !tvSupported(sym)) return;
   var intervals = { "1m": "1", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "D" };
   var key = sym + "|" + coinTf;
   /* Idempotent: live re-renders must never destroy a loading/loaded
@@ -2473,7 +2481,7 @@ function mountTradingView(sym) {
   copy.className = "tradingview-widget-copyright";
   copy.style.height = "32px"; copy.style.display = "flex"; copy.style.alignItems = "center";
   copy.style.padding = "0 10px"; copy.style.fontSize = "12px";
-  copy.innerHTML = "<a href='https://www.tradingview.com/symbols/" + sym + "/?exchange=BINANCE' rel='noopener nofollow' target='_blank'><span class='blue-text'>" + sym + " chart</span></a>&nbsp;by TradingView";
+  copy.innerHTML = "<a href='https://www.tradingview.com/symbols/" + encodeURIComponent(sym) + "/?exchange=BINANCE' rel='noopener nofollow' target='_blank'><span class='blue-text'>" + sym + " chart</span></a>&nbsp;by TradingView";
   host.appendChild(frame); host.appendChild(copy);
 }
 function viewCoin(sym, methodId) {
@@ -2501,6 +2509,11 @@ function viewCoin(sym, methodId) {
     }
     return "<h3 style='margin-top:14px'>" + esc(m.name) + " <span class='muted small'>(" + esc(m.tf) + ") \u2014 " + stageLabel(row) + "</span></h3>" + coinRow(row, m.id);
   }).join("");
+  var tvOk = tvSupported(sym);
+  var effMode = (chartMode === "tv" && tvOk) ? "tv" : "ours";
+  var tvButtons = "<div class='chips' style='margin-top:8px'>" +
+    (effMode === "tv" ? "<button type='button' class='chip' id='tv-fullscreen'>Full screen</button>" : "") +
+    "<a class='chip' href='" + tvChartUrl(sym) + "' target='_blank' rel='noopener'>View in TradingView</a></div>";
   var history = state.signals.filter(function (s) { return s.sym === sym; }).sort(function (a, b) { return b.time - a.time; }).map(function (s) {
     return "<tr><td>" + esc(s.method) + "</td><td><span class='badge badge-buy'>BUY</span></td><td>" + ago(s.time) +
       (s.setupAt ? "<br><span class='muted small'>" + esc(fmtSetup(s.setupAt, s.fresh !== false)) + "</span>" : "") +
@@ -2516,17 +2529,19 @@ function viewCoin(sym, methodId) {
     (history ? "<div class='table-wrap'><table><thead><tr><th>Method</th><th>Side</th><th>When</th><th class='num'>Price</th></tr></thead><tbody>" + history + "</tbody></table></div>"
              : "<div class='empty'>No confirmed signal for this coin in this session yet.</div>") + "</section>" +
     "<h2 style='margin-top:22px'>Chart</h2>" +
-    "<div class='chips'><button type='button' class='chip" + (chartMode === "tv" ? " active" : "") + "' data-chart-mode='tv' aria-pressed='" + (chartMode === "tv") + "'>TradingView</button><button type='button' class='chip" + (chartMode === "ours" ? " active" : "") + "' data-chart-mode='ours' aria-pressed='" + (chartMode === "ours") + "'>Our Chart</button></div>" +
+    "<div class='chips'><button type='button' class='chip" + (effMode === "tv" ? " active" : "") + "' data-chart-mode='tv' aria-pressed='" + (effMode === "tv") + "'>TradingView</button><button type='button' class='chip" + (effMode === "ours" ? " active" : "") + "' data-chart-mode='ours' aria-pressed='" + (effMode === "ours") + "'>Our Chart</button></div>" +
     "<div class='chips'>" + tfs + "</div>" +
-    (chartMode === "tv" ? "<div id='tv-chart' style='height:520px;max-height:75vh;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel)'></div><p class='muted small'>Live TradingView chart \u00b7 Binance \u00b7 Pakistan time (Asia/Karachi)</p>" : "") +
-    (chartMode === "tv" ? "" : candles.length ? "<div class='chart-wrap' id='chart-wrap'>" +
+    (effMode === "tv" ? "<div id='tv-chart' style='height:520px;max-height:75vh;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel)'></div>" + tvButtons + "<p class='muted small'>Live TradingView chart \u00b7 Binance \u00b7 Pakistan time (Asia/Karachi)</p>" : "") +
+    (chartMode === "tv" && !tvOk ? "<p class='muted small'>TradingView does not list this symbol, so our live Binance chart is shown.</p>" : "") +
+    (effMode === "tv" ? "" : candles.length ? "<div class='chart-wrap' id='chart-wrap'>" +
       "<div class='chart-fs-head'><span class='chart-fs-title'>" + esc(base(sym)) + "/USDT <b id='chart-fs-price'>" + fmtPrice(t.price) + "</b> <span class='muted' id='chart-fs-tf'>" + coinTf.toUpperCase() + "</span></span><div class='chips chart-fs-tfs'>" + tfs + "</div></div>" +
       "<div class='chart-tools'><span class='chart-live-tag' id='chart-countdown' title='Candle closing time'>LIVE</span><button type='button' class='chip' id='chart-ema' aria-pressed='true' title='EMA lines on/off'>EMA</button><button type='button' class='chip' id='chart-rsi' aria-pressed='false' title='RSI panel on/off'>RSI</button><button type='button' class='chip chart-live-btn' id='chart-live' hidden title='Back to live candle'>Go live</button><button type='button' class='chip' id='chart-reset' title='Reset chart view'>Reset</button></div><div class='chart-meta'><span class='chart-book' id='chart-book'></span><span class='chart-book' id='chart-history'></span><span class='muted small chart-hint'>Drag pan \u00b7 pinch/scroll zoom \u00b7 axis scale \u00b7 crosshair OHLC</span></div>" +
       "<div class='chart-stage'><canvas class='chart' id='coin-chart' width='1100' height='320' tabindex='0' role='img' aria-label='Interactive candle chart for " + esc(sym) + " " + coinTf + ". Drag to pan, scroll or pinch to zoom, drag the price or time axis to scale, arrow keys pan, plus and minus zoom, F for full screen, 0 resets.'></canvas><div class='chart-tip' id='chart-tip' hidden></div>" +
       "<button type='button' class='chart-fs-btn' id='chart-fs-btn' title='Full screen' aria-label='Full screen' aria-pressed='false'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M8 3H5a2 2 0 0 0-2 2v3'/><path d='M16 3h3a2 2 0 0 1 2 2v3'/><path d='M8 21H5a2 2 0 0 1-2-2v-3'/><path d='M16 21h3a2 2 0 0 0 2-2v-3'/></svg><span class='chart-fs-label'>Full screen</span></button>" +
       "<button type='button' class='chart-fs-close' id='chart-fs-close' title='Exit full screen' aria-label='Exit full screen' hidden><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' aria-hidden='true'><path d='M18 6 6 18'/><path d='m6 6 12 12'/></svg></button>" +
       "</div></div>"
-                    : "<div class='empty'>Candles for " + coinTf.toUpperCase() + " are loading\u2026</div>");
+                    : "<div class='empty'>Candles for " + coinTf.toUpperCase() + " are loading\u2026</div>") +
+    (effMode === "tv" ? "" : tvButtons);
 }
 var chartView = { sym: "", tf: "", count: 90, offset: 0, hover: -1, priceScale: 1 };
 /* ---------- chart fullscreen (native API + CSS fallback) ---------- */
@@ -3091,7 +3106,11 @@ function route() {
     var parts = hash.split("?"), path = parts[0], query = {};
     (parts[1] || "").split("&").forEach(function (kv) { var p = kv.split("="); if (p[0]) query[p[0]] = decodeURIComponent(p[1] || ""); });
     var seg = path.split("/");
-    return { name: seg[0] || "overview", arg: seg[1] || "", query: query };
+    /* Hash is percent-encoded for exotic (Chinese) tickers; decode
+       so the coin lookup matches the Binance symbol exactly. */
+    var arg = seg[1] || "";
+    try { arg = decodeURIComponent(arg); } catch (e) {}
+    return { name: seg[0] || "overview", arg: arg, query: query };
   }
   return cleanRoute();
 }
@@ -3212,6 +3231,13 @@ function bindView(r) {
   if (showAll) showAll.addEventListener("click", function () { state.heatShowAll = true; render(true); });
   document.querySelectorAll("[data-tab]").forEach(function (b) {
     b.addEventListener("click", function () { state.methodTab = b.getAttribute("data-tab"); state.methodLimit = 30; render(true); });
+  });
+  var tvFs = document.getElementById("tv-fullscreen");
+  if (tvFs) tvFs.addEventListener("click", function () {
+    var host = document.getElementById("tv-chart");
+    if (!host) return;
+    if (document.fullscreenElement) { document.exitFullscreen(); return; }
+    if (host.requestFullscreen) { var pr = host.requestFullscreen(); if (pr && pr.catch) pr.catch(function () {}); }
   });
   document.querySelectorAll("[data-chart-mode]").forEach(function (b) {
     b.addEventListener("click", function () {
