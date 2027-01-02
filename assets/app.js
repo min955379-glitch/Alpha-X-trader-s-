@@ -332,12 +332,6 @@ function fmtAgeMs(ms) {
   if (sec < 172800) return Math.floor(sec / 3600) + "h " + Math.floor((sec % 3600) / 60) + "m ago";
   return Math.floor(sec / 86400) + "d " + Math.floor((sec % 86400) / 3600) + "h ago";
 }
-function fmtSetupCandle(ts, fresh) {
-  if (!ts) return "Setup candle \u2014";
-  var d = new Date(ts + 5 * 3600000);
-  var hh = String(d.getUTCHours()).padStart(2, "0"), mm = String(d.getUTCMinutes()).padStart(2, "0");
-  return "Setup candle started " + hh + ":" + mm + " PKT (" + fmtAgeMs(Date.now() - ts) + ") \u00b7 " + (fresh ? "Fresh" : "Old");
-}
 function fmtDetected(ts) {
   var d = new Date(ts + 5 * 3600000);
   var hh = String(d.getUTCHours()).padStart(2, "0"), mm = String(d.getUTCMinutes()).padStart(2, "0"), ss = String(d.getUTCSeconds()).padStart(2, "0");
@@ -1771,7 +1765,7 @@ function renderToastStack() {
       "<div class='signal-toast-main'><b>" + title + "</b>" +
       "<span class='signal-toast-meta'>" + esc(t.method) + " \u00b7 " + fmtPrice(t.price) +
       " \u00b7 " + fmtDetected(t.time) + " \u00b7 <span data-toast-ago='" + t.id + "'>" + ago(t.time) + "</span>" +
-      (t.setupAt ? " \u00b7 " + esc(fmtSetupCandle(t.setupAt, t.fresh !== false)) : "") + "</span></div>" +
+      "</span></div>" +
       "<div class='signal-toast-actions'><a class='btn btn-primary' href='#coin/" + esc(t.sym) +
       "' data-toast-open='" + t.id + "'>" + (deskToast ? "Open" : "Open " + esc(base(t.sym))) + "</a>" +
       "<button type='button' class='signal-toast-close' data-toast-close='" + t.id +
@@ -1955,7 +1949,7 @@ function renderNotifPanel() {
     sound.textContent = "Sound: " + (state.alertsOn ? "On" : "Off");
   }
   if (!rankedNotifications().length) {
-    list.innerHTML = "<div class='notif-empty'>" + notifScopeLabel() + ".<br>No notifications yet. New signals will collect here.</div>";
+    list.innerHTML = "<div class='notif-empty'>No notifications yet. New signals will collect here.</div>";
     return;
   }
   list.innerHTML = rankedNotifications().map(function (n, idx) {
@@ -1965,7 +1959,7 @@ function renderNotifPanel() {
       "' data-notif-id='" + n.id + "'><div class='notif-item-text'><b>" + esc(base(n.sym)) + " BUY" + best + "</b>" +
       "<span class='signal-toast-meta'>" + esc(n.method) + " \u00b7 " + fmtPrice(n.price) +
       " \u00b7 " + fmtDetected(n.time) + " \u00b7 <span data-notif-ago='" + n.id + "'>" + ago(n.time) + "</span>" +
-      (n.setupAt ? " \u00b7 " + esc(fmtSetupCandle(n.setupAt, n.fresh !== false)) : "") + "</span></div>" +
+      "</span></div>" +
       "<a class='btn btn-primary notif-open' href='#coin/" + esc(n.sym) +
       "' data-notif-open='" + n.id + "'>Open</a></div>";
   }).join("");
@@ -3586,6 +3580,6 @@ if (typeof document !== "undefined") {
   else boot();
 }
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, stageOfResult: stageOfResult, fmtSetup: fmtSetup, fmtSetupCandle: fmtSetupCandle, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, findBearishOB: findBearishOB, findBearishFVG: findBearishFVG, findBearishOBs: findBearishOBs, findBearishFVGs: findBearishFVGs, sellSideAbove: sellSideAbove, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS, WS_ENDPOINTS: WS_ENDPOINTS, WS_PROACTIVE_MS: WS_PROACTIVE_MS, wsBackoffMs: wsBackoffMs, REST_BASES: REST_BASES, waLink: waLink, waOwnerMsg: waOwnerMsg, waDevMsg: waDevMsg };
+  module.exports = { emaSeries: emaSeries, rsiSeries: rsiSeries, stageOf: stageOf, stageOfResult: stageOfResult, fmtSetup: fmtSetup, evalMethod: evalMethod, riskCalc: riskCalc, METHODS: METHODS, v1State: v1State, findFVG: findFVG, findOrderBlock: findOrderBlock, findBearishOB: findBearishOB, findBearishFVG: findBearishFVG, findBearishOBs: findBearishOBs, findBearishFVGs: findBearishFVGs, sellSideAbove: sellSideAbove, HALAL_LIST: HALAL_LIST, HALAL_CONFIRMED: HALAL_CONFIRMED, isHalalBase: isHalalBase, isUsdtPair: isUsdtPair, CHART_TFS: CHART_TFS, TF_MS: TF_MS, WS_ENDPOINTS: WS_ENDPOINTS, WS_PROACTIVE_MS: WS_PROACTIVE_MS, wsBackoffMs: wsBackoffMs, REST_BASES: REST_BASES, waLink: waLink, waOwnerMsg: waOwnerMsg, waDevMsg: waDevMsg };
 }
 })();
