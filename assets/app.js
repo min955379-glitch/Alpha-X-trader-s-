@@ -336,7 +336,12 @@ function fmtSetupCandle(ts, fresh) {
   if (!ts) return "Setup candle \u2014";
   var d = new Date(ts + 5 * 3600000);
   var hh = String(d.getUTCHours()).padStart(2, "0"), mm = String(d.getUTCMinutes()).padStart(2, "0");
-  return "Setup candle " + hh + ":" + mm + " PKT \u00b7 " + (fresh ? "Fresh" : "Old");
+  return "Setup candle started " + hh + ":" + mm + " PKT (" + fmtAgeMs(Date.now() - ts) + ") \u00b7 " + (fresh ? "Fresh" : "Old");
+}
+function fmtDetected(ts) {
+  var d = new Date(ts + 5 * 3600000);
+  var hh = String(d.getUTCHours()).padStart(2, "0"), mm = String(d.getUTCMinutes()).padStart(2, "0"), ss = String(d.getUTCSeconds()).padStart(2, "0");
+  return "Detected " + hh + ":" + mm + ":" + ss + " PKT";
 }
 function fmtSetup(ts, fresh, now) {
   if (!ts) return "Setup time —";
@@ -1495,7 +1500,8 @@ function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
     /* prevStage present = real stage transition; first observation
        notifies only when firstFresh (formed on the live candle). */
     if (state.initialScanDone && (prevStage || firstFresh)) {
-      notifySignal(sym, "BUY", m.name, price, "confirmed", r ? r.setupAt : null, r ? r.fresh : null);
+      if (!notifySignal(sym, "BUY", m.name, price, "confirmed", r ? r.setupAt : null, r ? r.fresh : null))
+        queuePendingAlert(m, sym, price, "confirmed", r, now);
     }
   }
   if (stage === "ready" && state.initialScanDone && prevStage !== "ready" && prevStage !== "confirmed" &&
@@ -1505,9 +1511,30 @@ function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
     if (now - last >= 300000 && state.earlyAlertTimes.length < 12) {
       state.earlyAlertAt.set(key, now);
       state.earlyAlertTimes.push(now);
-      notifySignal(sym, "BUY", m.name, price, "early", r ? r.setupAt : null, r ? r.fresh : null);
+      if (!notifySignal(sym, "BUY", m.name, price, "early", r ? r.setupAt : null, r ? r.fresh : null))
+        queuePendingAlert(m, sym, price, "early", r, now);
+    } else if (now - last >= 300000) {
+      queuePendingAlert(m, sym, price, "early", r, now);
     }
   }
+}
+var pendingAlerts = [];
+function queuePendingAlert(m, sym, price, kind, r, now) {
+  var k = m.id + "|" + sym + "|" + kind;
+  if (pendingAlerts.some(function (a) { return a.k === k; })) return;
+  pendingAlerts.push({ k: k, m: m, sym: sym, price: price, kind: kind,
+    setupAt: r ? r.setupAt : null, fresh: r ? r.fresh : null, expires: now + 600000 });
+}
+function retryPendingAlerts() {
+  var now = Date.now();
+  pendingAlerts = pendingAlerts.filter(function (a) {
+    if (now > a.expires) return false;
+    var row = (state.results[a.m.id] || []).filter(function (x) { return x.sym === a.sym; })[0];
+    if (!row || row.fresh === false) return false;
+    if (a.kind === "confirmed" && row.stage !== "confirmed") return true;
+    if (a.kind === "early" && row.stage !== "ready" && row.stage !== "confirmed") return true;
+    return !notifySignal(a.sym, "BUY", a.m.name, row.price || a.price, a.kind, a.setupAt, a.fresh);
+  });
 }
 function runScan() {
   if (!state.tickers.size) return;
@@ -1654,7 +1681,7 @@ function loadSnapshot() {
   try {
     var raw = localStorage.getItem("alpha-allhalal-v2"); if (!raw) return null;
     var p = JSON.parse(raw);
-    if (!p || Date.now() - (p.ts || 0) > 10 * 60000) return null;
+    if (!p || Date.now() - (p.ts || 0) > 2 * 60000) return null;
     return p;
   } catch (e) { return null; }
 }
@@ -1754,7 +1781,7 @@ function renderToastStack() {
       "' role='alert' data-toast-id='" + t.id + "'>" +
       "<div class='signal-toast-main'><b>" + title + "</b>" +
       "<span class='signal-toast-meta'>" + esc(t.method) + " \u00b7 " + fmtPrice(t.price) +
-      " \u00b7 <span data-toast-ago='" + t.id + "'>" + ago(t.time) + "</span>" +
+      " \u00b7 " + fmtDetected(t.time) + " \u00b7 <span data-toast-ago='" + t.id + "'>" + ago(t.time) + "</span>" +
       (t.setupAt ? " \u00b7 " + esc(fmtSetupCandle(t.setupAt, t.fresh !== false)) : "") + "</span></div>" +
       "<div class='signal-toast-actions'><a class='btn btn-primary' href='#coin/" + esc(t.sym) +
       "' data-toast-open='" + t.id + "'>" + (deskToast ? "Open" : "Open " + esc(base(t.sym))) + "</a>" +
@@ -1958,7 +1985,7 @@ function renderNotifPanel() {
     return "<div class='notif-item" + (early ? " early" : "") + (n.read ? "" : " unread") +
       "' data-notif-id='" + n.id + "'><b>" + esc(base(n.sym)) + (early ? " BUY forming \u2014 EARLY (not confirmed)" : " BUY") + best + "</b>" +
       "<span class='signal-toast-meta'>" + esc(n.method) + " \u00b7 " + fmtPrice(n.price) +
-      " \u00b7 <span data-notif-ago='" + n.id + "'>" + ago(n.time) + "</span>" +
+      " \u00b7 " + fmtDetected(n.time) + " \u00b7 <span data-notif-ago='" + n.id + "'>" + ago(n.time) + "</span>" +
       (n.setupAt ? " \u00b7 " + esc(fmtSetupCandle(n.setupAt, n.fresh !== false)) : "") + "</span>" +
       "<div class='notif-item-actions'><a class='btn btn-primary' href='#coin/" + esc(n.sym) +
       "' data-notif-open='" + n.id + "'>Open " + esc(base(n.sym)) + "</a></div></div>";
@@ -2001,22 +2028,24 @@ function clearNotifications() {
   renderBell();
 }
 function notifySignal(sym, side, method, price, kind, setupAt, fresh) {
-  if (side !== "BUY") return; /* spot only: no short signals, ever */
-  if (!notifAllowed(sym)) return; /* halal toggle: non-halal suppressed */
-  if (fresh === false) return; /* stale setup: never presented as new */
+  if (side !== "BUY") return false; /* spot only: no short signals, ever */
+  if (!notifAllowed(sym)) return false; /* halal toggle: non-halal suppressed */
+  if (fresh === false) return false; /* stale setup: never presented as new */
   kind = kind === "early" ? "early" : "confirmed";
   var key = sym + "|" + method + "|BUY|" + kind;
   var coinKey = sym + "|BUY|" + kind; /* per-coin dedupe, any method (retest2 B6) */
   var now = Date.now();
   var windowMs = kind === "early" ? 7200000 : 21600000;
   var coinWindowMs = 1800000; /* same coin + kind: at most one alert per 30m */
+  var setupKey = sym + "|BUY|" + kind + "|setup";
+  var newSetup = !!(setupAt && state.notifSeen[setupKey] && state.notifSeen[setupKey] !== setupAt);
   var dupe = state.signalToasts.some(function (t) { return t.key === key && now - t.time < windowMs; }) ||
     state.notifications.some(function (n) { return n.key === key && now - n.time < windowMs; }) ||
-    state.notifications.some(function (n) { return n.sym === sym && n.kind === kind && now - n.time < coinWindowMs; }) ||
+    ( !newSetup && state.notifications.some(function (n) { return n.sym === sym && n.kind === kind && now - n.time < coinWindowMs; })) ||
     (state.notifSeen[key] && now - state.notifSeen[key] < windowMs) ||
-    (state.notifSeen[coinKey] && now - state.notifSeen[coinKey] < coinWindowMs);
+    (!newSetup && state.notifSeen[coinKey] && now - state.notifSeen[coinKey] < coinWindowMs);
   if (!dupe) {
-    state.notifSeen[key] = now; state.notifSeen[coinKey] = now;
+    state.notifSeen[key] = now; state.notifSeen[coinKey] = now; if (setupAt) state.notifSeen[setupKey] = setupAt;
     if (state.popupsOn) {
     var toast = { id: ++state.toastSeq, key: key, sym: sym, side: "BUY", kind: kind, method: method,
       price: price, time: now, setupAt: setupAt || null, fresh: fresh !== false, remaining: toastTtl(), paused: false, timer: null, armedAt: now };
@@ -2061,6 +2090,7 @@ function notifySignal(sym, side, method, price, kind, setupAt, fresh) {
       try { new Notification(BRAND + ": " + base(sym) + " BUY", { body: method + " confirmed at " + fmtPrice(price), tag: key }); } catch (e) {}
     }
   }
+  return !dupe;
 }
 
 /* ---------- views ---------- */
@@ -2413,6 +2443,33 @@ function viewPricing() {
     "</div></section>";
 }
 var coinTf = "1h";
+var chartMode = "tv";
+try { chartMode = localStorage.getItem("alphaChartModeV1") || "tv"; } catch (e) {}
+function mountTradingView(sym) {
+  var host = document.getElementById("tv-chart");
+  if (!host || chartMode !== "tv") return;
+  var intervals = { "1m": "1", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "D" };
+  host.innerHTML = "";
+  var wrap = document.createElement("div");
+  wrap.className = "tradingview-widget-container";
+  wrap.style.height = "100%"; wrap.style.width = "100%";
+  var inner = document.createElement("div");
+  inner.className = "tradingview-widget-container__widget";
+  inner.style.height = "calc(100% - 32px)"; inner.style.width = "100%";
+  var copy = document.createElement("div");
+  copy.className = "tradingview-widget-copyright";
+  copy.innerHTML = "<a href='https://www.tradingview.com/symbols/" + sym + "/?exchange=BINANCE' rel='noopener nofollow' target='_blank'><span class='blue-text'>" + sym + " chart</span></a> by TradingView";
+  var sc = document.createElement("script");
+  sc.type = "text/javascript"; sc.async = true;
+  sc.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
+  sc.textContent = JSON.stringify({ autosize: true, symbol: "BINANCE:" + sym,
+    interval: intervals[coinTf] || "60", timezone: "Asia/Karachi", theme: "dark",
+    style: "1", locale: "en", allow_symbol_change: false,
+    support_host: "https://www.tradingview.com" });
+  sc.onerror = function () { host.innerHTML = "<div class='empty'>TradingView chart could not load. Use Our Chart above.</div>"; };
+  wrap.appendChild(inner); wrap.appendChild(copy); wrap.appendChild(sc);
+  host.appendChild(wrap);
+}
 function viewCoin(sym, methodId) {
   var t = state.tickers.get(sym);
   if (!t) return "<div class='empty'>Coin " + esc(sym) + " not found in live Binance USDT pairs. <a href='#overview'>Back to overview</a></div>";
@@ -2453,8 +2510,10 @@ function viewCoin(sym, methodId) {
     (history ? "<div class='table-wrap'><table><thead><tr><th>Method</th><th>Side</th><th>When</th><th class='num'>Price</th></tr></thead><tbody>" + history + "</tbody></table></div>"
              : "<div class='empty'>No confirmed signal for this coin in this session yet.</div>") + "</section>" +
     "<h2 style='margin-top:22px'>Chart</h2>" +
+    "<div class='chips'><button type='button' class='chip" + (chartMode === "tv" ? " active" : "") + "' data-chart-mode='tv' aria-pressed='" + (chartMode === "tv") + "'>TradingView</button><button type='button' class='chip" + (chartMode === "ours" ? " active" : "") + "' data-chart-mode='ours' aria-pressed='" + (chartMode === "ours") + "'>Our Chart</button></div>" +
     "<div class='chips'>" + tfs + "</div>" +
-    (candles.length ? "<div class='chart-wrap' id='chart-wrap'>" +
+    (chartMode === "tv" ? "<div id='tv-chart' style='height:520px;max-height:75vh;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel)'></div><p class='muted small'>Live TradingView chart \u00b7 Binance \u00b7 Pakistan time (Asia/Karachi)</p>" : "") +
+    (chartMode === "tv" ? "" : candles.length ? "<div class='chart-wrap' id='chart-wrap'>" +
       "<div class='chart-fs-head'><span class='chart-fs-title'>" + esc(base(sym)) + "/USDT <b id='chart-fs-price'>" + fmtPrice(t.price) + "</b> <span class='muted' id='chart-fs-tf'>" + coinTf.toUpperCase() + "</span></span><div class='chips chart-fs-tfs'>" + tfs + "</div></div>" +
       "<div class='chart-tools'><span class='chart-live-tag' id='chart-countdown' title='Candle closing time'>LIVE</span><button type='button' class='chip' id='chart-ema' aria-pressed='true' title='EMA lines on/off'>EMA</button><button type='button' class='chip' id='chart-rsi' aria-pressed='false' title='RSI panel on/off'>RSI</button><button type='button' class='chip chart-live-btn' id='chart-live' hidden title='Back to live candle'>Go live</button><button type='button' class='chip' id='chart-reset' title='Reset chart view'>Reset</button></div><div class='chart-meta'><span class='chart-book' id='chart-book'></span><span class='chart-book' id='chart-history'></span><span class='muted small chart-hint'>Drag pan \u00b7 pinch/scroll zoom \u00b7 axis scale \u00b7 crosshair OHLC</span></div>" +
       "<div class='chart-stage'><canvas class='chart' id='coin-chart' width='1100' height='320' tabindex='0' role='img' aria-label='Interactive candle chart for " + esc(sym) + " " + coinTf + ". Drag to pan, scroll or pinch to zoom, drag the price or time axis to scale, arrow keys pan, plus and minus zoom, F for full screen, 0 resets.'></canvas><div class='chart-tip' id='chart-tip' hidden></div>" +
@@ -3114,7 +3173,7 @@ function render(force) {
   else if (r.name === "risk") { view.innerHTML = viewRisk(); bindRisk(); }
   else if (r.name === "pricing") view.innerHTML = viewPricing();
   else if (r.name === "guide") { if (!view.querySelector(".seo-prerender")) view.innerHTML = viewOverview(); }
-  else if (r.name === "coin") { view.innerHTML = viewCoin(r.arg.toUpperCase(), r.query.method); drawChart(r.arg.toUpperCase()); syncChartStream(); updateChartCountdown(); }
+  else if (r.name === "coin") { view.innerHTML = viewCoin(r.arg.toUpperCase(), r.query.method); mountTradingView(r.arg.toUpperCase()); drawChart(r.arg.toUpperCase()); syncChartStream(); updateChartCountdown(); }
   else view.innerHTML = viewOverview();
   bindView(r);
   if (expandedSyms.length) view.querySelectorAll("[data-expand]").forEach(function (b) {
@@ -3147,6 +3206,13 @@ function bindView(r) {
   if (showAll) showAll.addEventListener("click", function () { state.heatShowAll = true; render(true); });
   document.querySelectorAll("[data-tab]").forEach(function (b) {
     b.addEventListener("click", function () { state.methodTab = b.getAttribute("data-tab"); state.methodLimit = 30; render(true); });
+  });
+  document.querySelectorAll("[data-chart-mode]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      chartMode = b.getAttribute("data-chart-mode");
+      try { localStorage.setItem("alphaChartModeV1", chartMode); } catch (e) {}
+      render(true);
+    });
   });
   document.querySelectorAll("[data-tf]").forEach(function (b) {
     b.addEventListener("click", function () {
@@ -3363,8 +3429,8 @@ function boot() {
     connectWs();
     connectWs2();
     runScan();
-    setInterval(runScan, 1000); /* safety full recheck; live ticks recheck at 0ms */
-    setInterval(recheckCandidates, 100); /* 100ms recheck: ready/confirmed candidates only */
+    setInterval(runScan, 5000); /* safety full recheck; live ticks recheck at 0ms */
+    setInterval(recheckCandidates, 250); setInterval(retryPendingAlerts, 5000); /* 100ms recheck: ready/confirmed candidates only */
     setInterval(syncDeepStreams, 500); /* new movers get candles+stream within ~0.5s */
     setInterval(syncAggStreams, 500);
     setInterval(paintLive, 1000);
