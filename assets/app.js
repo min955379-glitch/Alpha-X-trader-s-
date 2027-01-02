@@ -1495,8 +1495,9 @@ function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
   if (r && r.fresh === false) { return; }
   if (stage === "confirmed" && !state.seenConfirmed.has(key)) {
     state.seenConfirmed.add(key);
-    state.signals.unshift({ sym: sym, side: "BUY", method: m.name, methodId: m.id, time: now, price: price,
-      setupAt: r ? r.setupAt : null, fresh: r ? r.fresh : null });
+    if (state.initialScanDone && (prevStage || firstFresh))
+      state.signals.unshift({ sym: sym, side: "BUY", method: m.name, methodId: m.id, time: now, price: price,
+        setupAt: r ? r.setupAt : null, fresh: r ? r.fresh : null });
     /* prevStage present = real stage transition; first observation
        notifies only when firstFresh (formed on the live candle). */
     if (state.initialScanDone && (prevStage || firstFresh)) {
@@ -1504,19 +1505,7 @@ function maybeSignal(m, sym, r, stage, prevStage, price, now, firstFresh) {
         queuePendingAlert(m, sym, price, "confirmed", r, now);
     }
   }
-  if (stage === "ready" && state.initialScanDone && prevStage !== "ready" && prevStage !== "confirmed" &&
-      (prevStage || firstFresh)) {
-    var last = state.earlyAlertAt.get(key) || 0;
-    state.earlyAlertTimes = state.earlyAlertTimes.filter(function (t) { return now - t < 600000; });
-    if (now - last >= 300000 && state.earlyAlertTimes.length < 12) {
-      state.earlyAlertAt.set(key, now);
-      state.earlyAlertTimes.push(now);
-      if (!notifySignal(sym, "BUY", m.name, price, "early", r ? r.setupAt : null, r ? r.fresh : null))
-        queuePendingAlert(m, sym, price, "early", r, now);
-    } else if (now - last >= 300000) {
-      queuePendingAlert(m, sym, price, "early", r, now);
-    }
-  }
+  /* Client 2 Jan: forming stays in scanner only, never notifies. */
 }
 var pendingAlerts = [];
 function queuePendingAlert(m, sym, price, kind, r, now) {
@@ -1878,23 +1867,13 @@ function saveNotifications() {
   } catch (e) {}
 }
 function loadNotifications() {
-  try {
-    var rows = JSON.parse(localStorage.getItem(NOTIF_KEY) || "[]");
-    if (Array.isArray(rows)) {
-      state.notifications = rows.filter(function (n) {
-        return n && n.sym && n.side === "BUY" && n.method && n.time;
-      }).slice(0, 100);
-      /* History from previous visits is never "new": loaded entries
-         are marked read so the bell badge only counts this session's
-         fresh notifications. */
-      state.notifications.forEach(function (n) { n.read = true; });
-      state.notifSeq = state.notifications.reduce(function (m, n) { return Math.max(m, n.id || 0); }, 0);
-    }
-  } catch (e) { state.notifications = []; }
+  /* Client 2 Jan: no old signals. Every fresh open starts empty;
+     only confirmed signals detected after opening are shown. */
+  state.notifications = []; state.notifSeq = 0;
+  try { localStorage.removeItem(NOTIF_KEY); } catch (e) {}
   try { state.notifSeen = JSON.parse(localStorage.getItem(NOTIF_KEY + "Seen") || "{}") || {}; }
   catch (e) { state.notifSeen = {}; }
-  renderBell();
-  renderNotifPanel();
+  renderBell(); renderNotifPanel();
 }
 function unreadCount() {
   return state.notifications.filter(function (n) { return !n.read && notifAllowed(n.sym); }).length;
@@ -1964,7 +1943,7 @@ function renderNotifPanel() {
   var pop = panel.querySelector("[data-popups-toggle]");
   if (pop) {
     pop.setAttribute("aria-pressed", state.popupsOn ? "true" : "false");
-    pop.textContent = "Signal popups: " + (state.popupsOn ? "On — tap to turn off" : "Off — tap to turn on");
+    pop.textContent = "Popups: " + (state.popupsOn ? "On" : "Off");
   }
   var popHint = panel.querySelector("[data-popups-hint]");
   if (popHint) popHint.textContent = state.popupsOn ?
@@ -1973,7 +1952,7 @@ function renderNotifPanel() {
   var sound = panel.querySelector("[data-alerts-toggle]");
   if (sound) {
     sound.setAttribute("aria-pressed", state.alertsOn ? "true" : "false");
-    sound.textContent = "Sound & desktop alerts: " + (state.alertsOn ? "On" : "Off");
+    sound.textContent = "Sound: " + (state.alertsOn ? "On" : "Off");
   }
   if (!rankedNotifications().length) {
     list.innerHTML = "<div class='notif-empty'>" + notifScopeLabel() + ".<br>No notifications yet. New signals will collect here.</div>";
@@ -1982,13 +1961,13 @@ function renderNotifPanel() {
   list.innerHTML = rankedNotifications().map(function (n, idx) {
     var early = n.kind === "early";
     var best = n.id === bestNotificationId() && !early ? "<span class='notif-best'>Best</span>" : "";
-    return "<div class='notif-item" + (early ? " early" : "") + (n.read ? "" : " unread") +
-      "' data-notif-id='" + n.id + "'><b>" + esc(base(n.sym)) + (early ? " BUY forming \u2014 EARLY (not confirmed)" : " BUY") + best + "</b>" +
+    return "<div class='notif-item" + (n.read ? "" : " unread") +
+      "' data-notif-id='" + n.id + "'><div class='notif-item-text'><b>" + esc(base(n.sym)) + " BUY" + best + "</b>" +
       "<span class='signal-toast-meta'>" + esc(n.method) + " \u00b7 " + fmtPrice(n.price) +
       " \u00b7 " + fmtDetected(n.time) + " \u00b7 <span data-notif-ago='" + n.id + "'>" + ago(n.time) + "</span>" +
-      (n.setupAt ? " \u00b7 " + esc(fmtSetupCandle(n.setupAt, n.fresh !== false)) : "") + "</span>" +
-      "<div class='notif-item-actions'><a class='btn btn-primary' href='#coin/" + esc(n.sym) +
-      "' data-notif-open='" + n.id + "'>Open " + esc(base(n.sym)) + "</a></div></div>";
+      (n.setupAt ? " \u00b7 " + esc(fmtSetupCandle(n.setupAt, n.fresh !== false)) : "") + "</span></div>" +
+      "<a class='btn btn-primary notif-open' href='#coin/" + esc(n.sym) +
+      "' data-notif-open='" + n.id + "'>Open</a></div>";
   }).join("");
 }
 function markAllRead() {
@@ -2028,6 +2007,7 @@ function clearNotifications() {
   renderBell();
 }
 function notifySignal(sym, side, method, price, kind, setupAt, fresh) {
+  if (kind === "early") return false; /* confirmed only */
   if (side !== "BUY") return false; /* spot only: no short signals, ever */
   if (!notifAllowed(sym)) return false; /* halal toggle: non-halal suppressed */
   if (fresh === false) return false; /* stale setup: never presented as new */
@@ -3100,6 +3080,55 @@ function cleanRoute() {
   if (seg[0] === "coins" && seg[1]) return { name: "coin", arg: decodeURIComponent(seg[1]).toUpperCase(), query: {} };
   return { name: "overview", arg: "", query: {} };
 }
+
+/* ---- Extra tools (client video features, same theme) ---- */
+var toolSym = "BTCUSDT", toolTimer = null;
+function toolCoin() { var i = document.getElementById("tool-coin"); var v = i ? i.value.trim().toUpperCase() : toolSym; if (v && v.slice(-4) !== "USDT") v += "USDT"; return v || "BTCUSDT"; }
+function viewTools(arg) {
+  var counts = METHODS.map(function (m) { var rows = state.results[m.id] || [];
+    return "<div class='card tool-count'><b>" + rows.filter(function(r){return r.stage==="confirmed";}).length + "</b><span>" + esc(m.name) + " confirmed</span><small>" + rows.filter(function(r){return r.stage==="ready";}).length + " forming</small></div>"; }).join("");
+  return "<h1>Extra Tools</h1><p class='muted'>Live Tape, Candle Sach, Liquidity aur SMC check — Binance live data. Sirf reading, trade ka hukm nahi.</p>" +
+  "<section class='panel'><label>Coin <input id='tool-coin' value='" + esc(base(toolSym)) + "' autocomplete='off'></label> " +
+  "<button class='btn btn-primary' type='button' data-tool-run>Check</button> <span class='muted small' id='tool-status'></span></section>" +
+  "<section class='panel'><h2>Combined signals</h2><div class='tool-grid'>" + counts + "</div></section>" +
+  "<section class='panel' id='tool-tape'><h2>Live Tape — paisa aa raha hai ya ja raha?</h2><p class='muted'>Check dabao.</p></section>" +
+  "<section class='panel' id='tool-candle'><h2>Candle Sach — asli hai ya fake?</h2><p class='muted'>Check dabao.</p></section>" +
+  "<section class='panel' id='tool-liq'><h2>Liquidity — is price par kitni liquidity hai?</h2><p class='muted'>Check dabao.</p></section>" +
+  "<section class='panel' id='tool-smc'><h2>SMC check — ek coin</h2><p class='muted'>Check dabao.</p></section>";
+}
+function money(n) { return "$" + Math.round(n).toLocaleString("en-US"); }
+function runTools() {
+  toolSym = toolCoin(); var sym = toolSym;
+  var st = document.getElementById("tool-status"); if (st) st.textContent = "Loading " + sym + "...";
+  fetchJson("/api/v3/aggTrades?symbol=" + sym + "&limit=1000").then(function (tr) {
+    var now = Date.now(), buy = 0, sell = 0, b60 = 0, s60 = 0;
+    (tr || []).forEach(function (t) { var usd = parseFloat(t.p) * parseFloat(t.q);
+      if (t.m) { sell += usd; if (now - t.T < 60000) s60 += usd; } else { buy += usd; if (now - t.T < 60000) b60 += usd; } });
+    var el = document.getElementById("tool-tape"); if (!el) return;
+    var net = b60 - s60, tot = b60 + s60 || 1;
+    el.innerHTML = "<h2>Live Tape — " + esc(base(sym)) + "</h2><p>Last 60 sec: <b class='pos'>Buy " + money(b60) + "</b> · <b class='neg'>Sell " + money(s60) + "</b> · Net <b>" + money(net) + "</b> (" + Math.round(b60/tot*100) + "% buy)</p><p class='muted'>Last 1000 trades: Buy " + money(buy) + " · Sell " + money(sell) + " — paisa " + (net >= 0 ? "ANDAR aa raha hai" : "BAHAR ja raha hai") + ".</p>";
+  }).catch(function(){});
+  fetchJson("/api/v3/klines?symbol=" + sym + "&interval=1h&limit=3").then(function (k) {
+    var el = document.getElementById("tool-candle"); if (!el || !k || k.length < 2) return;
+    function verdict(c, label) { var o=+c[1], cl=+c[4], vol=+c[7], tb=+c[10], bp = vol ? Math.round(tb/vol*100) : 0;
+      var green = cl >= o, real = green ? bp >= 50 : bp <= 50;
+      return "<p>" + label + ": <b>" + (real ? "ASLI " : "FAKE/trap ") + (green ? "GREEN" : "RED") + "</b> · price " + ((cl-o)/o*100).toFixed(2) + "% · buy money " + bp + "% (" + money(tb) + " / " + money(vol) + ")</p>"; }
+    el.innerHTML = "<h2>Candle Sach — " + esc(base(sym)) + " 1H</h2>" + verdict(k[k.length-2], "Previous closed candle") + verdict(k[k.length-1], "Live candle");
+  }).catch(function(){});
+  fetchJson("/api/v3/depth?symbol=" + sym + "&limit=100").then(function (d) {
+    var el = document.getElementById("tool-liq"); if (!el || !d.bids || !d.bids.length) return;
+    var mid = (+d.bids[0][0] + +d.asks[0][0]) / 2;
+    function sum(rows, lo, hi) { return rows.reduce(function(a,r){ var p=+r[0]; return p>=lo && p<=hi ? a + p*+r[1] : a; }, 0); }
+    el.innerHTML = "<h2>Liquidity — " + esc(base(sym)) + "</h2><p>Price " + fmtPrice(mid) + " · Bid " + fmtPrice(+d.bids[0][0]) + " · Ask " + fmtPrice(+d.asks[0][0]) + "</p><p>Buy wall (bids within 1%): <b>" + money(sum(d.bids, mid*0.99, mid)) + "</b> · Sell wall (asks within 1%): <b>" + money(sum(d.asks, mid, mid*1.01)) + "</b></p><p class='muted small'>Binance spot order book snapshot, futures liquidation nahi.</p>";
+  }).catch(function(){});
+  var el2 = document.getElementById("tool-smc");
+  if (el2) { var d = coinData(sym, 0, state.universe.size);
+    if (!state.candles.has(sym + "|1h")) { queueCandles([sym], ["1h","15m","4h"], 220); el2.innerHTML = "<h2>SMC check — " + esc(base(sym)) + "</h2><p class='muted'>Candles load ho rahe hain, 5 sec baad Check dobara dabao.</p>"; }
+    else { var ob = evalMethod("ob", d), fvg = evalMethod("fvg", d), hid = evalMethod("hidden", d);
+      var h = state.heatRsi.get(sym);
+      el2.innerHTML = "<h2>SMC check — " + esc(base(sym)) + "</h2><p>Price " + fmtPrice(d.price) + " · 24h " + d.change.toFixed(2) + "%" + (h ? " · RSI 1H " + h.rsi.toFixed(1) : "") + "</p><p><b>Order Block:</b> " + esc(ob.summary) + "</p><p><b>FVG:</b> " + esc(fvg.summary) + "</p><p><b>Hidden Bullish:</b> " + esc(hid.summary) + "</p>"; } }
+  if (st) st.textContent = "";
+}
 function route() {
   if (typeof location !== "undefined" && location.hash && location.hash.length > 1) {
     var hash = location.hash.slice(1);
@@ -3197,6 +3226,7 @@ function render(force) {
   else if (r.name === "pulse") view.innerHTML = viewPulse();
   else if (r.name === "risk") { view.innerHTML = viewRisk(); bindRisk(); }
   else if (r.name === "pricing") view.innerHTML = viewPricing();
+  else if (r.name === "tools") { view.innerHTML = viewTools(r.arg); var tb=document.querySelector("[data-tool-run]"); if (tb) tb.addEventListener("click", runTools); }
   else if (r.name === "guide") { if (!view.querySelector(".seo-prerender")) view.innerHTML = viewOverview(); }
   else if (r.name === "coin") { view.innerHTML = viewCoin(r.arg.toUpperCase(), r.query.method); mountTradingView(r.arg.toUpperCase()); drawChart(r.arg.toUpperCase()); syncChartStream(); updateChartCountdown(); }
   else view.innerHTML = viewOverview();
@@ -3442,10 +3472,20 @@ function boot() {
     else { search.setCustomValidity("Coin not found: " + q); search.reportValidity(); setTimeout(function () { search.setCustomValidity(""); }, 2000); }
   });
   window.addEventListener("hashchange", function () { render(true); window.scrollTo(0, 0); });
+  var hiddenAt = 0;
   document.addEventListener("visibilitychange", function () {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
     if (!document.hidden && state.started) {
       resumeWs();
-      if (dataAgeMs() > 60000) maybeRefreshBootstrap(true);
+      if (hiddenAt && Date.now() - hiddenAt > 60000) {
+        /* Return after minimised: refresh ONCE, forget old signals,
+           baseline scan silently, then only new confirmed notify. */
+        state.notifications = []; state.signals = []; clearToasts();
+        try { localStorage.removeItem(NOTIF_KEY); } catch (e) {}
+        state.initialScanDone = false; state.stageSince.clear();
+        maybeRefreshBootstrap(true); runScan(); renderNotifPanel(); renderBell();
+      } else if (dataAgeMs() > 60000) maybeRefreshBootstrap(true);
+      hiddenAt = 0;
       runScan(); render(false);
     }
   });

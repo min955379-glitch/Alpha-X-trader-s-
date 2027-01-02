@@ -874,3 +874,12 @@ html.js .seo-prerender:not(.seo-visible){position:absolute!important;width:1px;h
   .coin-head-compact .coin-stage{gap:5px}
 }
 
+.notif-mini{min-height:32px;border:1px solid var(--line);background:var(--panel-2);color:var(--text);border-radius:8px;padding:4px 8px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+.notif-mini[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+.notif-item{display:flex;align-items:flex-start;gap:8px;padding:7px 10px}
+.notif-item-text{flex:1;min-width:0;text-align:left}
+.notif-open{min-height:32px;padding:4px 12px;margin-left:auto;flex:none}
+.tool-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.tool-count b{font-size:24px;color:var(--accent);display:block}
+.tool-count span,.tool-count small{display:block;color:var(--muted)}
+
